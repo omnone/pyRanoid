@@ -1,7 +1,7 @@
 [project]
 name = "pyranoid"
 dynamic = ["version"]
-description = "A Python program providing advanced encryption and steganography capabilities for files"
+description = "Hide encrypted files inside images, videos and audio"
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [

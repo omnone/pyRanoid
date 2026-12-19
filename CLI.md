@@ -25,21 +25,22 @@ pyranoid keygen [-priv PATH] [-pub PATH]
 ---
 
 ## 2. Encrypt
-Hide one or more files in an image. Files are compressed, then encrypted.  
+Hide one or more files in an image, video or audio file. Files are compressed, then encrypted.  
+A carrier ending in `.mkv`, `.mp4`, `.mov`, `.m4v`, `.webm` or `.avi` is a video, and one ending in `.wav`, `.flac`, `.mp3`, `.m4a`, `.aac`, `.ogg`, `.opus` or `.aiff` is audio; both need FFmpeg.  
 ```bash
-pyranoid encrypt <image> <file> [<file> ...] [options]
+pyranoid encrypt <carrier> <file> [<file> ...] [options]
 ```
 **Options:**  
-- `-o PATH` – output image, must end in `.png` (default: `output.png`)  
+- `-o PATH` – output: a `.png` for an image (default: `output.png`), a `.mkv` for a video (default: `output.mkv`), a `.flac` for audio (default: `output.flac`)  
 - `--public-key PATH` – RSA mode  
 - `-p [PASSWORD]` – password mode  
 
 ---
 
 ## 3. Decrypt
-Extract hidden file.  
+Extract the hidden files from an image, video or audio file.  
 ```bash
-pyranoid decrypt <image> [options]
+pyranoid decrypt <carrier> [options]
 ```
 **Options:**  
 - `-d PATH` – output directory  
@@ -50,9 +51,9 @@ pyranoid decrypt <image> [options]
 ---
 
 ## 4. Capacity
-Show how much an image can hide (more if the files compress).  
+Show how much an image, video or audio file can hide (more if the files compress).  
 ```bash
-pyranoid capacity <image>
+pyranoid capacity <carrier>
 ```
 
 ---
@@ -71,6 +72,12 @@ pyranoid install-launcher
 pyranoid capacity photo.png
 pyranoid encrypt photo.png secret.txt notes.pdf -o hidden.png -p
 pyranoid decrypt hidden.png -p -d ./output
+
+pyranoid encrypt clip.mp4 secret.txt notes.pdf -o hidden.mkv -p
+pyranoid decrypt hidden.mkv -p -d ./output
+
+pyranoid encrypt song.mp3 secret.txt -o hidden.flac -p
+pyranoid decrypt hidden.flac -p -d ./output
 ```
 
 **RSA Mode**

@@ -5,7 +5,7 @@
 <h1 align="center">pyRanoid</h1>
 
 <p align="center">
-  <b>Hide encrypted files inside ordinary images.</b><br>
+  <b>Hide encrypted files inside ordinary images, videos and songs.</b><br>
   AES-256-GCM with Argon2id or RSA-4096, with a GTK4 app and a CLI.
 </p>
 
@@ -16,7 +16,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT license"></a>
 </p>
 
-pyRanoid compresses and encrypts your files, then tucks them into the lowest bit of each pixel's colors. The picture looks the same; only someone with the password or the private key can get the files back.
+pyRanoid compresses and encrypts your files, then tucks them into the lowest bit of each pixel's colors or each sound sample. The picture, video or song looks and sounds the same; only someone with the password or the private key can get the files back.
 
 <p align="center">
   <img src="screenshot.png" width="420" alt="pyRanoid hiding two files in a sunset picture">
@@ -39,8 +39,8 @@ For the app, see [Install](#install).
 flowchart LR
     A[Your files] --> B[tar + gzip]
     B --> C["AES-256-GCM<br/>(key from Argon2id)"]
-    C --> D["Lowest bit of each<br/>pixel color"]
-    D --> E[PNG image]
+    C --> D["Lowest bit of each<br/>pixel color or sound sample"]
+    D --> E["PNG image, lossless MKV<br/>video or FLAC audio"]
 ```
 
 Pick one of two ways to protect the files:
@@ -48,13 +48,15 @@ Pick one of two ways to protect the files:
 - **Password**: the encryption key is derived from your password with Argon2id, which makes guessing passwords slow and expensive.
 - **RSA key**: pyRanoid encrypts with a random password and stores that password encrypted with your RSA public key (4096-bit, OAEP). Only the matching private key can extract the files, so nothing secret has to be shared.
 
-AES-GCM is authenticated: a wrong password, a wrong key or an edited image gives a clear error, never garbage files.
+AES-GCM is authenticated: a wrong password, a wrong key or an edited carrier file gives a clear error, never garbage files.
 
 ## Features
 
-- Hide one or many files in a PNG or JPG; the result is always a lossless PNG
-- See how much an image can hold before you start
-- GTK4 / libadwaita app with drag and drop, a live "fits" check, password strength and dark mode
+- Hide one or many files in a PNG, JPG, WebP or other image; the result is always a lossless PNG
+- Hide files in a video too: they fill one frame after another, and the result is a lossless `.mkv` with the original sound (needs FFmpeg)
+- Or in a song or any other audio: the result is a lossless `.flac` that sounds the same (needs FFmpeg)
+- See how much an image, video or audio file can hold before you start
+- GTK4 / libadwaita app with drag and drop, a live "fits" check, password strength, a progress bar and dark mode
 - Command-line tool for scripts and terminals
 - Password-protected RSA private keys, generated with `pyranoid keygen`
 - Images made with any version since the 2025 rewrite still open
@@ -68,6 +70,8 @@ pyRanoid needs Python 3.11+. The commands below use [uv](https://github.com/astr
 ```bash
 uv tool install git+https://github.com/omnone/pyRanoid
 ```
+
+**For videos and audio:** also install [FFmpeg](https://ffmpeg.org) 5.1 or newer, for example `sudo apt install ffmpeg`. Ubuntu 22.04 and Debian 11 ship an older one, which still works for audio.
 
 That installs the latest code. To install a release, add its tag: `git+https://github.com/omnone/pyRanoid@v2.0.0`. Each [release](https://github.com/omnone/pyRanoid/releases) also has the wheel to download.
 
@@ -105,10 +109,10 @@ pyranoid install-launcher
 Run `pyranoid-gui`, or open pyRanoid from your app menu.
 
 1. Choose **Hide** or **Extract** at the top.
-2. Choose or drop a carrier image. pyRanoid shows how much it can hide.
+2. Choose or drop a carrier image, video or audio file. pyRanoid shows how much it can hide.
 3. To hide: add or drop the files. A green line confirms they fit.
 4. Enter a password, or switch **Protect with** to **RSA key** and choose a key.
-5. Click **Hide Files** or **Extract Files** and pick where to save. When it is done, **Show in Folder** or **Open Folder** takes you to the result.
+5. Click **Hide Files** or **Extract Files** and pick where to save. A progress bar shows how far it is. When it is done, **Show in Folder** or **Open Folder** takes you to the result.
 
 ### Command line
 
@@ -116,6 +120,13 @@ Run `pyranoid-gui`, or open pyRanoid from your app menu.
 pyranoid capacity photo.png                                      # how much fits
 pyranoid encrypt photo.png notes.txt scan.pdf -o hidden.png -p   # hide, prompts for a password
 pyranoid decrypt hidden.png -d ./extracted -p                    # extract
+
+pyranoid capacity clip.mp4                                       # videos work the same way
+pyranoid encrypt clip.mp4 notes.txt scan.pdf -o hidden.mkv -p    # the output is always a .mkv
+pyranoid decrypt hidden.mkv -d ./extracted -p
+
+pyranoid encrypt song.mp3 notes.txt -o hidden.flac -p            # audio: the output is always a .flac
+pyranoid decrypt hidden.flac -d ./extracted -p
 
 pyranoid keygen                                                  # RSA mode: make a key pair
 pyranoid encrypt photo.png notes.txt -o hidden.png --public-key public_key.pem
@@ -127,8 +138,10 @@ See [CLI.md](CLI.md) for every option.
 ## Good to know
 
 - **Send the PNG as a file.** Messengers and social networks recompress pictures, and recompression wipes the hidden data. Email, cloud storage and USB sticks are fine.
-- **Hidden, not undetectable.** Statistical tools can tell that an image's pixels were changed. They cannot read the files without the password or key.
-- **Capacity is about 3 bits per pixel.** A 12-megapixel photo holds about 4.3 MB, more if the files compress well.
+- **Hidden, not undetectable.** Statistical tools can tell that pixels or sound samples were changed. They cannot read the files without the password or key.
+- **Capacity is about 3 bits per pixel.** A 12-megapixel photo holds about 4.3 MB, a 1080p video about 760 KB per frame (up to 4 GB), a 3-minute song about 2 MB, more if the files compress well.
+- **Videos come out big.** The hidden data needs a lossless copy of the video, so a few MB of phone video can become hundreds of MB. Video sites, messengers and video editors re-encode it, which wipes the data: send the `.mkv` as a file.
+- **Audio stays a `.flac`.** Only the lowest bit of each 16-bit sample changes, which cannot be heard, but converting it to MP3 or uploading it to a streaming site wipes the data. Tags and cover art are not copied.
 - **There is no recovery.** A forgotten password or a lost private key means the files are gone.
 - **Let the CLI prompt for passwords.** Use `-p` on its own: `-p mypassword` ends up in your shell history.
 

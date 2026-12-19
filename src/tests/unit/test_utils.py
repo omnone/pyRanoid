@@ -550,7 +550,10 @@ class TestCompression:
     ):
         big_text = os.path.join(temp_dir, "big.txt")
         with open(big_text, "w") as f:
-            f.write("a" * (utils.image_capacity(small_test_image) * 10))
+            f.write(
+                "a"
+                * (utils.file_capacity(utils.carrier_lsb_bytes(small_test_image)) * 10)
+            )
 
         utils.encrypt_image(
             small_test_image, big_text, os.path.join(temp_dir, "o.png"), password="pw"
@@ -587,9 +590,8 @@ class TestCapacity:
     ):
         image_path = os.path.join(temp_dir, "carrier.png")
         Image.new("RGB", (width, height)).save(image_path)
-        file_size = (
-            utils.image_capacity(image_path, file_count=file_count) // file_count
-        )
+        lsb_bytes = utils.carrier_lsb_bytes(image_path)
+        file_size = utils.file_capacity(lsb_bytes, file_count=file_count) // file_count
         file_paths = []
         for index in range(file_count):
             file_path = os.path.join(temp_dir, f"random{index}.bin")
@@ -606,7 +608,8 @@ class TestCapacity:
 
     def test_estimate_is_close_to_the_raw_lsb_space(self, test_image):
         lsb_bytes = 1000 * 1000 * 3 // 8
-        assert 0.99 * lsb_bytes < utils.image_capacity(test_image) < lsb_bytes
+        assert utils.carrier_lsb_bytes(test_image) == lsb_bytes
+        assert 0.99 * lsb_bytes < utils.file_capacity(lsb_bytes) < lsb_bytes
 
     def test_format_size(self):
         assert utils.format_size(512) == "512 bytes"

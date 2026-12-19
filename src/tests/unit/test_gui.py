@@ -148,7 +148,7 @@ class TestGUIModuleStructure:
             "op_handler",
             "start_hide",
             "start_extract",
-            "select_image_file",
+            "select_carrier_file",
             "select_target_file",
         ]
 

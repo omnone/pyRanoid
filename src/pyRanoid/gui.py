@@ -24,8 +24,8 @@
 PyRanoid GUI module.
 
 This module provides the graphical user interface for the PyRanoid steganography
-application. It lets users hide files in images and extract them again, using a
-GTK4 and libadwaita interface.
+application. It lets users hide files in images, videos and audio and extract them again,
+using a GTK4 and libadwaita interface.
 """
 
 import io
@@ -39,10 +39,18 @@ from PIL import Image
 
 from . import APP_ID
 from .utils import (
+    AUDIO_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    carrier_kind,
+    carrier_lsb_bytes,
+    decrypt_audio,
     decrypt_image,
+    decrypt_video,
+    encrypt_audio,
     encrypt_image,
+    encrypt_video,
+    file_capacity,
     format_size,
-    image_capacity,
     is_private_key_encrypted,
 )
 
@@ -55,6 +63,11 @@ PREVIEW_MAX_SIZE = 440
 RSA_KEY_PROTECTION_INDEX = 1
 WEAK_PASSWORD_MAX_SCORE = 3
 MEDIUM_PASSWORD_MAX_SCORE = 4
+SAVE_DIALOGS = {
+    "image": ("Save Image As", ".png"),
+    "video": ("Save Video As", ".mkv"),
+    "audio": ("Save Audio As", ".flac"),
+}
 
 logger = logging.getLogger(__name__)
 
@@ -66,16 +79,19 @@ class pyRanoid:
     Builds the window from pyRanoid.ui and wires its widgets. Hiding and extracting
     run on a worker thread, so the window stays responsive.
 
-    :ivar image_path: Path to the chosen carrier image.
-    :type image_path: str or None
+    :ivar carrier_path: Path to the chosen carrier image, video or audio file.
+    :type carrier_path: str or None
+    :ivar carrier_lsb_bytes: Bytes the carrier can hold, kept so adding files does not
+        read a video again.
+    :type carrier_lsb_bytes: int or None
     :ivar target_rows: Files to hide, mapped to their rows in the list.
     :type target_rows: dict[str, Adw.ActionRow]
     :ivar key_path: Path to the chosen RSA key.
     :type key_path: str or None
-    :ivar is_busy: True while hiding or extracting runs.
+    :ivar is_busy: True while a worker reads a carrier, hides or extracts.
     :type is_busy: bool
-    :ivar image_row_hint: The image row's subtitle when no image is chosen.
-    :type image_row_hint: str
+    :ivar carrier_row_hint: The carrier row's subtitle when no carrier is chosen.
+    :type carrier_row_hint: str
     """
 
     def __init__(self, app):
@@ -90,9 +106,9 @@ class pyRanoid:
         self.toast_overlay = builder.get_object("toast_overlay")
         self.clear_btn = builder.get_object("clear_btn")
         self.hide_mode_btn = builder.get_object("hide_mode_btn")
-        self.image_group = builder.get_object("image_group")
-        self.image_row = builder.get_object("image_row")
-        self.image_btn = builder.get_object("image_btn")
+        self.carrier_group = builder.get_object("carrier_group")
+        self.carrier_row = builder.get_object("carrier_row")
+        self.carrier_btn = builder.get_object("carrier_btn")
         self.image_preview = builder.get_object("image_preview")
         self.files_group = builder.get_object("files_group")
         self.add_files_btn = builder.get_object("add_files_btn")
@@ -105,12 +121,14 @@ class pyRanoid:
         self.key_password_row = builder.get_object("key_password_row")
         self.run_btn = builder.get_object("run_btn")
         self.spinner = builder.get_object("spinner")
+        self.progress_bar = builder.get_object("progress_bar")
 
-        self.image_path = None
+        self.carrier_path = None
+        self.carrier_lsb_bytes = None
         self.target_rows = {}
         self.key_path = None
         self.is_busy = False
-        self.image_row_hint = self.image_row.get_subtitle()
+        self.carrier_row_hint = self.carrier_row.get_subtitle()
 
         self.window.set_application(app)
         Gtk.IconTheme.get_for_display(self.window.get_display()).add_search_path(
@@ -120,7 +138,7 @@ class pyRanoid:
 
         self.clear_btn.connect("clicked", lambda _: self.clear_all_fields())
         self.hide_mode_btn.connect("toggled", lambda _: self.update_mode())
-        self.image_btn.connect("clicked", lambda _: self.select_image_file())
+        self.carrier_btn.connect("clicked", lambda _: self.select_carrier_file())
         self.add_files_btn.connect("clicked", lambda _: self.select_target_file())
         self.protection_row.connect("notify::selected", lambda *_: self.update_mode())
         self.password_row.connect("changed", lambda _: self.on_password_changed())
@@ -131,7 +149,7 @@ class pyRanoid:
         self.key_password_row.connect("changed", lambda _: self.update_button_state())
         self.run_btn.connect("clicked", lambda _: self.op_handler())
 
-        self.image_group.add_controller(file_drop_target(self.on_image_chosen))
+        self.carrier_group.add_controller(file_drop_target(self.on_carrier_chosen))
         self.files_group.add_controller(file_drop_target(self.on_files_chosen))
 
     # --------------------------------------------------------------------------------------------
@@ -164,20 +182,23 @@ class pyRanoid:
 
     # --------------------------------------------------------------------------------------------
 
-    def on_image_chosen(self, file_paths):
+    def on_carrier_chosen(self, file_paths):
         """
-        Use a dropped or chosen file as the carrier image.
+        Use a dropped or chosen file as the carrier image, video or audio.
 
         :param file_paths: Local paths of the files; only the first is used.
         :type file_paths: list[str]
         """
+        if self.is_busy:
+            return
         if not file_paths:
             self.show_error_dialog(
-                "No Image Added", "Only images saved on this computer can be used."
+                "Nothing Added",
+                "Only images, videos and audio saved on this computer can be used.",
             )
             return
 
-        self.load_image(file_paths[0])
+        self.load_carrier(file_paths[0])
 
     # --------------------------------------------------------------------------------------------
 
@@ -200,47 +221,64 @@ class pyRanoid:
 
     # --------------------------------------------------------------------------------------------
 
-    def select_image_file(self):
-        """Open a file dialog to choose the carrier image."""
-        image_filter = Gtk.FileFilter(name="Images")
-        image_filter.add_mime_type("image/*")
+    def select_carrier_file(self):
+        """Open a file dialog to choose the carrier image, video or audio."""
+        carrier_filter = Gtk.FileFilter(name="Images, Videos and Audio")
+        carrier_filter.add_mime_type("image/*")
+        for extension in VIDEO_EXTENSIONS + AUDIO_EXTENSIONS:
+            carrier_filter.add_suffix(extension.removeprefix("."))
         filters = Gio.ListStore.new(Gtk.FileFilter)
-        filters.append(image_filter)
+        filters.append(carrier_filter)
 
-        dialog = Gtk.FileDialog(title="Choose an Image", filters=filters)
+        dialog = Gtk.FileDialog(
+            title="Choose an Image, Video or Audio File", filters=filters
+        )
 
         def on_chosen(_dialog, result):
             chosen_file = finish_file_dialog(dialog.open_finish, result)
             if chosen_file:
-                self.on_image_chosen(local_paths([chosen_file]))
+                self.on_carrier_chosen(local_paths([chosen_file]))
 
         dialog.open(self.window, None, on_chosen)
 
     # --------------------------------------------------------------------------------------------
 
-    def load_image(self, file_path):
+    def load_carrier(self, file_path):
         """
-        Use an image as the carrier: show its name, how much it can hide and a preview.
+        Use an image, video or audio file as the carrier: show its name, how much it can
+        hide and, for an image, a preview.
 
-        :param file_path: Path to the image file.
+        The file is read on a worker thread: measuring a long video or recording takes
+        seconds.
+
+        :param file_path: Path to the image, video or audio file.
         :type file_path: str
         """
-        try:
-            capacity = image_capacity(file_path)
-            preview = load_preview(file_path)
-        except Exception as e:
-            logger.exception("Failed to load image")
-            self.show_error_dialog("Could Not Open the Image", str(e))
-            return
 
-        self.image_path = file_path
-        self.image_row.set_subtitle(
-            f"{os.path.basename(file_path)} · can hide about {format_size(capacity)}"
-        )
-        self.image_preview.set_paintable(preview)
-        self.image_preview.set_visible(True)
-        self.update_fit_label()
-        self.update_button_state()
+        def read_carrier():
+            lsb_bytes = carrier_lsb_bytes(file_path)
+            is_image = carrier_kind(file_path) == "image"
+            preview = load_preview(file_path) if is_image else None
+            return lsb_bytes, preview
+
+        def on_done(result, error):
+            if error:
+                self.show_error_dialog("Could Not Open the File", str(error))
+                return
+
+            lsb_bytes, preview = result
+            self.carrier_path = file_path
+            self.carrier_lsb_bytes = lsb_bytes
+            capacity = file_capacity(lsb_bytes)
+            self.carrier_row.set_subtitle(
+                f"{os.path.basename(file_path)} · can hide about {format_size(capacity)}"
+            )
+            self.image_preview.set_paintable(preview)
+            self.image_preview.set_visible(preview is not None)
+            self.update_fit_label()
+            self.update_button_state()
+
+        self.run_in_background(read_carrier, on_done)
 
     # --------------------------------------------------------------------------------------------
 
@@ -316,14 +354,16 @@ class pyRanoid:
     # --------------------------------------------------------------------------------------------
 
     def update_fit_label(self):
-        """Tell whether the files to hide fit in the carrier image."""
-        has_image_and_files = bool(self.image_path and self.target_rows)
-        self.fit_label.set_visible(has_image_and_files)
-        if not has_image_and_files:
+        """Tell whether the files to hide fit in the carrier image, video or audio."""
+        has_carrier_and_files = bool(self.carrier_path and self.target_rows)
+        self.fit_label.set_visible(has_carrier_and_files)
+        if not has_carrier_and_files:
             return
 
         files_size = sum(os.path.getsize(path) for path in self.target_rows)
-        capacity = image_capacity(self.image_path, file_count=len(self.target_rows))
+        capacity = file_capacity(
+            self.carrier_lsb_bytes, file_count=len(self.target_rows)
+        )
         if files_size <= capacity:
             self.fit_label.set_text(
                 f"{format_size(files_size)} of about {format_size(capacity)}: fits"
@@ -331,7 +371,7 @@ class pyRanoid:
             self.fit_label.set_css_classes(["success"])
         else:
             self.fit_label.set_text(
-                f"{format_size(files_size)}, but the image holds about "
+                f"{format_size(files_size)}, but the {carrier_kind(self.carrier_path)} holds about "
                 f"{format_size(capacity)}. It still fits if the files compress well."
             )
             self.fit_label.set_css_classes(["warning"])
@@ -416,7 +456,10 @@ class pyRanoid:
     # --------------------------------------------------------------------------------------------
 
     def update_button_state(self):
-        """Enable the run button only when everything the operation needs is set."""
+        """
+        Enable the run button when everything the operation needs is set, and the carrier
+        button while nothing runs.
+        """
         if self.uses_rsa():
             has_key_password = not self.key_password_row.get_visible() or bool(
                 self.key_password_row.get_text()
@@ -427,15 +470,16 @@ class pyRanoid:
         has_files = bool(self.target_rows) or not self.is_hiding()
 
         self.run_btn.set_sensitive(
-            bool(self.image_path) and has_files and has_secret and not self.is_busy
+            bool(self.carrier_path) and has_files and has_secret and not self.is_busy
         )
+        self.carrier_btn.set_sensitive(not self.is_busy)
 
     # --------------------------------------------------------------------------------------------
 
     def clear_all_fields(self):
-        """Reset the window: no image, no files, no password and no key."""
-        self.image_path = None
-        self.image_row.set_subtitle(self.image_row_hint)
+        """Reset the window: no carrier, no files, no password and no key."""
+        self.carrier_path = None
+        self.carrier_row.set_subtitle(self.carrier_row_hint)
         self.image_preview.set_visible(False)
 
         for row in self.target_rows.values():
@@ -457,7 +501,7 @@ class pyRanoid:
         password = self.password_row.get_text()
         is_weak = self.password_score(password) <= WEAK_PASSWORD_MAX_SCORE
         if self.uses_rsa() or not is_weak:
-            self.choose_output_image()
+            self.choose_output_file()
             return
 
         dialog = Adw.AlertDialog(
@@ -471,18 +515,19 @@ class pyRanoid:
 
         def on_response(_dialog, response):
             if response == "continue":
-                self.choose_output_image()
+                self.choose_output_file()
 
         dialog.connect("response", on_response)
         dialog.present(self.window)
 
     # --------------------------------------------------------------------------------------------
 
-    def choose_output_image(self):
-        """Ask where to save the image with the hidden files, then hide them."""
-        image_name = os.path.splitext(os.path.basename(self.image_path))[0]
+    def choose_output_file(self):
+        """Ask where to save the carrier with the hidden files, then hide them."""
+        carrier_name = os.path.splitext(os.path.basename(self.carrier_path))[0]
+        title, extension = SAVE_DIALOGS[carrier_kind(self.carrier_path)]
         dialog = Gtk.FileDialog(
-            title="Save Image As", initial_name=f"{image_name}-hidden.png"
+            title=title, initial_name=f"{carrier_name}-hidden{extension}"
         )
 
         def on_chosen(_dialog, result):
@@ -510,23 +555,29 @@ class pyRanoid:
 
     def start_hide(self, output_path):
         """
-        Hide the chosen files in the chosen image, on a worker thread.
+        Hide the chosen files in the chosen image, video or audio, on a worker thread.
 
-        :param output_path: Path of the image to write.
+        :param output_path: Path of the image, video or audio file to write.
         :type output_path: str
         """
-        image_path = self.image_path
+        carrier_path = self.carrier_path
+        hide_files = {
+            "image": encrypt_image,
+            "video": encrypt_video,
+            "audio": encrypt_audio,
+        }[carrier_kind(carrier_path)]
         target_paths = list(self.target_rows)
         password = None if self.uses_rsa() else self.password_row.get_text()
         key_path = self.key_path if self.uses_rsa() else None
 
         def hide():
-            encrypt_image(
-                image_path,
+            hide_files(
+                carrier_path,
                 target_paths,
                 output_path,
                 password=password,
                 rsa_public_key_path=key_path,
+                on_progress=self.report_progress,
             )
 
         def on_done(_result, error):
@@ -547,23 +598,29 @@ class pyRanoid:
 
     def start_extract(self, output_dir):
         """
-        Extract the hidden files from the chosen image, on a worker thread.
+        Extract the hidden files from the chosen image, video or audio, on a worker thread.
 
         :param output_dir: Folder to extract the files into.
         :type output_dir: str
         """
-        image_path = self.image_path
+        carrier_path = self.carrier_path
+        extract_hidden_files = {
+            "image": decrypt_image,
+            "video": decrypt_video,
+            "audio": decrypt_audio,
+        }[carrier_kind(carrier_path)]
         password = None if self.uses_rsa() else self.password_row.get_text()
         key_path = self.key_path if self.uses_rsa() else None
         key_password = self.key_password_row.get_text() or None
 
         def extract():
-            return decrypt_image(
-                image_path,
+            return extract_hidden_files(
+                carrier_path,
                 output_dir,
                 password=password,
                 rsa_private_key_path=key_path,
                 key_password=key_password,
+                on_progress=self.report_progress,
             )
 
         def on_done(extracted_files, error):
@@ -610,7 +667,7 @@ class pyRanoid:
 
     def set_busy(self, is_busy):
         """
-        Show a spinner and block a second run while hiding or extracting.
+        Show a spinner and a progress bar, and block a second run, while the worker runs.
 
         :param is_busy: True while the worker runs.
         :type is_busy: bool
@@ -618,7 +675,20 @@ class pyRanoid:
         self.is_busy = is_busy
         self.spinner.set_visible(is_busy)
         self.spinner.set_spinning(is_busy)
+        self.progress_bar.set_fraction(0)
+        self.progress_bar.set_visible(is_busy)
         self.update_button_state()
+
+    # --------------------------------------------------------------------------------------------
+
+    def report_progress(self, fraction):
+        """
+        Move the progress bar; safe to call from the worker thread.
+
+        :param fraction: How much of the work is done, from 0 to 1.
+        :type fraction: float
+        """
+        GLib.idle_add(self.progress_bar.set_fraction, fraction)
 
     # --------------------------------------------------------------------------------------------
 

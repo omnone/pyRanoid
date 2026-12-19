@@ -2,11 +2,12 @@
 PyRanoid CLI module.
 
 This module provides a command-line interface for the PyRanoid steganography
-application. It allows users to encrypt files into images and decrypt files
-from images using an interactive terminal interface.
+application. It allows users to encrypt files into images, videos and audio and decrypt
+them again using an interactive terminal interface.
 """
 
 import argparse
+import contextlib
 import getpass
 import importlib.util
 import os
@@ -17,16 +18,31 @@ from pathlib import Path
 
 from rich.console import Console
 from rich.panel import Panel
+from rich.progress import (
+    BarColumn,
+    Progress,
+    SpinnerColumn,
+    TaskProgressColumn,
+    TextColumn,
+)
 from rich.text import Text
 
 from . import APP_ID
 from .utils import (
+    carrier_kind,
+    carrier_lsb_bytes,
+    check_flac_output,
+    check_mkv_output,
     check_png_output,
+    decrypt_audio,
     decrypt_image,
+    decrypt_video,
+    encrypt_audio,
     encrypt_image,
+    encrypt_video,
+    file_capacity,
     format_size,
     generate_rsa_keypair,
-    image_capacity,
     is_private_key_encrypted,
     save_private_key,
     save_public_key,
@@ -37,7 +53,7 @@ console = Console()
 DESKTOP_ENTRY = """[Desktop Entry]
 Type=Application
 Name=pyRanoid
-Comment=Hide encrypted files inside images
+Comment=Hide encrypted files inside images, videos and audio
 Exec="{python}" -m pyRanoid.gui
 Icon={app_id}
 Terminal=false
@@ -96,6 +112,29 @@ def get_password(verify=False):
 # --------------------------------------------------------------------------------------------
 
 
+@contextlib.contextmanager
+def progress_bar(description):
+    """
+    Show a progress bar while hiding or extracting.
+
+    :param description: What is being done, shown beside the bar.
+    :type description: str
+    :return: Context manager giving a callback that takes the fraction done (0 to 1).
+    """
+    columns = (
+        SpinnerColumn(),
+        TextColumn("[bold green]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+    )
+    with Progress(*columns, console=console, transient=True) as progress:
+        task = progress.add_task(description, total=1)
+        yield lambda fraction: progress.update(task, completed=fraction)
+
+
+# --------------------------------------------------------------------------------------------
+
+
 def get_key_password():
     """Get password for RSA private key (required for encrypted keys)."""
     password = getpass.getpass("Enter RSA private key password: ")
@@ -111,8 +150,18 @@ def encrypt_command(args):
     for file_path in args.files:
         validate_path(file_path, must_exist=True)
     file_names = ", ".join(args.files)
+    kind = carrier_kind(args.image)
+    if kind == "video":
+        check_output, hide_files = check_mkv_output, encrypt_video
+        output = args.output or "output.mkv"
+    elif kind == "audio":
+        check_output, hide_files = check_flac_output, encrypt_audio
+        output = args.output or "output.flac"
+    else:
+        check_output, hide_files = check_png_output, encrypt_image
+        output = args.output or "output.png"
     try:
-        check_png_output(args.output)
+        check_output(output)
     except ValueError as e:
         console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)
@@ -125,18 +174,16 @@ def encrypt_command(args):
         )
 
     try:
-        with console.status(
-            f"[bold green]Hiding {file_names} in {args.image}...[/bold green]",
-            spinner="dots",
-        ):
+        with progress_bar(f"Hiding {file_names} in {args.image}...") as on_progress:
             if args.public_key:
-                encrypt_image(
+                hide_files(
                     args.image,
                     args.files,
-                    output_path=args.output,
+                    output_path=output,
                     rsa_public_key_path=args.public_key,
+                    on_progress=on_progress,
                 )
-                absolute_output_path = os.path.abspath(args.output)
+                absolute_output_path = os.path.abspath(output)
                 console.print(
                     f"[green]✓ Successfully hidden {file_names} in {args.image} as {absolute_output_path}[/green]"
                 )
@@ -144,13 +191,14 @@ def encrypt_command(args):
                     "[yellow]Note: A random password was generated and encrypted with your RSA public key.[/yellow]"
                 )
             else:
-                encrypt_image(
+                hide_files(
                     args.image,
                     args.files,
-                    output_path=args.output,
+                    output_path=output,
                     password=password,
+                    on_progress=on_progress,
                 )
-                absolute_output_path = os.path.abspath(args.output)
+                absolute_output_path = os.path.abspath(output)
                 console.print(
                     f"[green]✓ Successfully hidden {file_names} in {args.image} as {absolute_output_path}[/green]"
                 )
@@ -165,6 +213,11 @@ def encrypt_command(args):
 def decrypt_command(args):
     """Handle the decrypt command."""
     validate_path(args.image, must_exist=True)
+    extract_hidden_files = {
+        "image": decrypt_image,
+        "video": decrypt_video,
+        "audio": decrypt_audio,
+    }[carrier_kind(args.image)]
 
     output_dir = Path(args.output_dir)
     if not output_dir.exists():
@@ -192,15 +245,13 @@ def decrypt_command(args):
             max_attempts = 3
             for attempt in range(max_attempts):
                 try:
-                    with console.status(
-                        f"[bold green]Decrypting {args.image}...[/bold green]",
-                        spinner="dots",
-                    ):
-                        files = decrypt_image(
+                    with progress_bar(f"Decrypting {args.image}...") as on_progress:
+                        files = extract_hidden_files(
                             args.image,
                             output_dir=args.output_dir,
                             rsa_private_key_path=args.private_key,
                             key_password=key_password,
+                            on_progress=on_progress,
                         )
                     break
                 except ValueError as e:
@@ -229,13 +280,12 @@ def decrypt_command(args):
                 if args.password is not True
                 else get_password(verify=False)
             )
-            with console.status(
-                f"[bold green]Decrypting {args.image}...[/bold green]", spinner="dots"
-            ):
-                files = decrypt_image(
+            with progress_bar(f"Decrypting {args.image}...") as on_progress:
+                files = extract_hidden_files(
                     args.image,
                     output_dir=args.output_dir,
                     password=password,
+                    on_progress=on_progress,
                 )
 
         absolute_output_dir = os.path.abspath(args.output_dir)
@@ -255,9 +305,9 @@ def capacity_command(args):
     validate_path(args.image, must_exist=True)
 
     try:
-        capacity = image_capacity(args.image)
+        capacity = file_capacity(carrier_lsb_bytes(args.image))
     except Exception as e:
-        console.print(f"[red]Error reading image: {e}[/red]")
+        console.print(f"[red]Error reading {args.image}: {e}[/red]")
         sys.exit(1)
 
     console.print(
@@ -358,24 +408,28 @@ def main():
     print_banner()
 
     parser = argparse.ArgumentParser(
-        description="PyRanoid - Steganography tool for encrypting files into images",
+        description="PyRanoid - Steganography tool for encrypting files into images, videos and audio",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     encrypt_parser = subparsers.add_parser(
-        "encrypt", help="Encrypt a file into an image"
+        "encrypt", help="Encrypt files into an image, video or audio file"
     )
-    encrypt_parser.add_argument("image", help="Path to the carrier image")
     encrypt_parser.add_argument(
-        "files", nargs="+", metavar="FILE", help="File(s) to hide in the image"
+        "image",
+        metavar="CARRIER",
+        help="Path to the carrier image, video or audio file",
+    )
+    encrypt_parser.add_argument(
+        "files", nargs="+", metavar="FILE", help="File(s) to hide in the carrier"
     )
     encrypt_parser.add_argument(
         "-o",
         "--output",
-        default="output.png",
-        help="Output image path (default: output.png)",
+        help="Output path: .png for an image, .mkv for a video, .flac for audio "
+        "(default: output.png, output.mkv or output.flac)",
     )
 
     encrypt_mode = encrypt_parser.add_mutually_exclusive_group(required=True)
@@ -394,10 +448,12 @@ def main():
     )
 
     decrypt_parser = subparsers.add_parser(
-        "decrypt", help="Decrypt a file from an image"
+        "decrypt", help="Decrypt files from an image, video or audio file"
     )
     decrypt_parser.add_argument(
-        "image", help="Path to the image containing encrypted data"
+        "image",
+        metavar="CARRIER",
+        help="Path to the image, video or audio file containing encrypted data",
     )
     decrypt_parser.add_argument(
         "-d",
@@ -433,9 +489,13 @@ def main():
     )
 
     capacity_parser = subparsers.add_parser(
-        "capacity", help="Show how much an image can hide"
+        "capacity", help="Show how much an image, video or audio file can hide"
     )
-    capacity_parser.add_argument("image", help="Path to the carrier image")
+    capacity_parser.add_argument(
+        "image",
+        metavar="CARRIER",
+        help="Path to the carrier image, video or audio file",
+    )
 
     keygen_parser = subparsers.add_parser(
         "keygen", help="Generate RSA key pair for encryption/decryption"

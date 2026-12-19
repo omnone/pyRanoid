@@ -2,6 +2,14 @@
 
 All notable changes to pyRanoid are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Hide files in videos: `pyranoid encrypt clip.mp4 notes.txt -o hidden.mkv`. The files fill one frame after another, and the result is a lossless FFV1 `.mkv` with the original sound. `decrypt` and `capacity` take videos too, and so does the app. Videos need FFmpeg.
+- Hide files in audio: `pyranoid encrypt song.mp3 notes.txt -o hidden.flac`. Any audio FFmpeg reads works as the carrier, and the result is a lossless 16-bit `.flac` where only the lowest bit of each sample changed. A 3-minute song holds about 2 MB. The app takes audio too.
+- A progress bar in the app and the command line while hiding or extracting. If FFmpeg fails partway, nothing is left behind: the video or audio is written in /tmp and moved into place only when it is complete.
+
 ## [2.0.0] - 2026-12-19
 
 The first tagged release. Images made since the 2025 rewrite still open, including ones made before compression was added. Images from before that rewrite do not.
@@ -35,4 +43,5 @@ The first tagged release. Images made since the 2025 rewrite still open, includi
 - The app no longer changes its window from a background thread, which could crash it.
 - The app's window layout and icon now ship in the package, so an installed copy starts.
 
+[Unreleased]: https://github.com/omnone/pyRanoid/compare/v2.0.0...HEAD
 [2.0.0]: https://github.com/omnone/pyRanoid/releases/tag/v2.0.0

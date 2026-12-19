@@ -10,7 +10,7 @@ Tests all CLI functions including:
 
 import os
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
@@ -129,6 +129,32 @@ class TestEncryptCommand:
 
         mock_encrypt.assert_called_once()
 
+    @patch("pyRanoid.cli.encrypt_video")
+    def test_encrypt_command_video_carrier(
+        self, mock_encrypt_video, test_text_file, temp_dir, monkeypatch
+    ):
+        """A video carrier goes to encrypt_video and defaults to output.mkv."""
+        video_path = os.path.join(temp_dir, "clip.mp4")
+        open(video_path, "wb").close()
+        monkeypatch.chdir(temp_dir)
+
+        args = MagicMock()
+        args.image = video_path
+        args.files = [test_text_file]
+        args.output = None
+        args.password = "TestPassword123!"
+        args.public_key = None
+
+        cli.encrypt_command(args)
+
+        mock_encrypt_video.assert_called_once_with(
+            video_path,
+            [test_text_file],
+            output_path="output.mkv",
+            password="TestPassword123!",
+            on_progress=ANY,
+        )
+
     @patch("pyRanoid.cli.get_password")
     def test_encrypt_command_invalid_image(self, mock_get_password, temp_dir):
         """Test encrypt command with invalid image path."""
@@ -198,6 +224,28 @@ class TestEncryptCommand:
 
 class TestDecryptCommand:
     """Test the decrypt command."""
+
+    @patch("pyRanoid.cli.decrypt_video")
+    def test_decrypt_command_video_carrier(self, mock_decrypt_video, temp_dir):
+        """A video carrier goes to decrypt_video."""
+        mock_decrypt_video.return_value = ["extracted_file.txt"]
+        video_path = os.path.join(temp_dir, "hidden.mkv")
+        open(video_path, "wb").close()
+
+        args = MagicMock()
+        args.image = video_path
+        args.output_dir = temp_dir
+        args.password = "TestPassword123!"
+        args.private_key = None
+
+        cli.decrypt_command(args)
+
+        mock_decrypt_video.assert_called_once_with(
+            video_path,
+            output_dir=temp_dir,
+            password="TestPassword123!",
+            on_progress=ANY,
+        )
 
     @patch("pyRanoid.cli.decrypt_image")
     def test_decrypt_command_success_password_mode(

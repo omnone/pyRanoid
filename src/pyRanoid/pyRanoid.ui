@@ -27,14 +27,14 @@
                       <object class="GtkToggleButton" id="hide_mode_btn">
                         <property name="label">Hide</property>
                         <property name="active">True</property>
-                        <property name="tooltip-text">Hide files in an image</property>
+                        <property name="tooltip-text">Hide files in an image, video or audio file</property>
                       </object>
                     </child>
                     <child>
                       <object class="GtkToggleButton" id="extract_mode_btn">
                         <property name="label">Extract</property>
                         <property name="group">hide_mode_btn</property>
-                        <property name="tooltip-text">Extract hidden files from an image</property>
+                        <property name="tooltip-text">Extract hidden files from an image, video or audio file</property>
                       </object>
                     </child>
                   </object>
@@ -44,15 +44,15 @@
             <property name="content">
               <object class="AdwPreferencesPage">
                 <child>
-                  <object class="AdwPreferencesGroup" id="image_group">
-                    <property name="title">Image</property>
+                  <object class="AdwPreferencesGroup" id="carrier_group">
+                    <property name="title">Carrier</property>
                     <child>
-                      <object class="AdwActionRow" id="image_row">
+                      <object class="AdwActionRow" id="carrier_row">
                         <property name="use-markup">False</property>
-                        <property name="title">Carrier image</property>
-                        <property name="subtitle">Choose a PNG or JPG, or drop one here</property>
+                        <property name="title">Image, video or audio</property>
+                        <property name="subtitle">Choose a picture, video or song, or drop one here</property>
                         <child type="suffix">
-                          <object class="GtkButton" id="image_btn">
+                          <object class="GtkButton" id="carrier_btn">
                             <property name="label">Choose…</property>
                             <property name="valign">center</property>
                           </object>
@@ -158,6 +158,13 @@
                             <property name="visible">False</property>
                           </object>
                         </child>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkProgressBar" id="progress_bar">
+                        <property name="visible">False</property>
+                        <property name="show-text">True</property>
+                        <property name="margin-top">12</property>
                       </object>
                     </child>
                   </object>
