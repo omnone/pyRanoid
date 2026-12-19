@@ -126,7 +126,12 @@ src/tests/         # unit/ and integration/ tests
 
 CI checks that `uv.lock` is up to date, runs `make lint` and `make test`, and builds and checks the wheel, on Python 3.11 and 3.14 for every push and pull request to `master`. Dependabot opens one grouped pull request a month for GitHub Actions and one for Python packages.
 
-**Releasing:** set the new `__version__` in `src/pyRanoid/__init__.py`, commit it, then tag that commit and push both: `git tag v2.0.1 && git push origin master v2.0.1`. CI tests the tag, builds the wheel and sdist, and publishes them as a GitHub release with generated notes.
+**Releasing:**
+1. Add a section for the new version to [CHANGELOG.md](CHANGELOG.md).
+2. Set the new `__version__` in `src/pyRanoid/__init__.py` and commit both changes.
+3. Tag that commit and push both: `git tag v2.0.1 && git push origin master v2.0.1`.
+
+CI then tests the tag, builds the wheel and sdist, and publishes them as a GitHub release. The release notes are the version's CHANGELOG.md section, and the release fails if that section is missing.
 
 ## Contributing
 
