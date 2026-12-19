@@ -10,12 +10,13 @@ import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
-import pyRanoid.utils as utils
-from pyRanoid import cli
+
+from pyRanoid import cli, utils
 
 test_dir = os.path.dirname(__file__)
 src_dir = "../../"
 sys.path.insert(0, os.path.abspath(os.path.join(test_dir, src_dir)))
+
 
 @pytest.mark.integration
 class TestCLIIntegrationPasswordMode:
@@ -128,9 +129,11 @@ class TestCLIIntegrationPasswordMode:
         extracted_file = os.path.join(output_dir, os.path.basename(test_text_file))
         assert os.path.exists(extracted_file)
 
-        with open(test_text_file, "r") as original:
-            with open(extracted_file, "r") as extracted:
-                assert original.read() == extracted.read()
+        with (
+            open(test_text_file, "r") as original,
+            open(extracted_file, "r") as extracted,
+        ):
+            assert original.read() == extracted.read()
 
     def test_cli_with_binary_file_password(
         self, test_image, test_binary_file, temp_dir
@@ -162,9 +165,11 @@ class TestCLIIntegrationPasswordMode:
         extracted_file = os.path.join(output_dir, os.path.basename(test_binary_file))
         assert os.path.exists(extracted_file)
 
-        with open(test_binary_file, "rb") as original:
-            with open(extracted_file, "rb") as extracted:
-                assert original.read() == extracted.read()
+        with (
+            open(test_binary_file, "rb") as original,
+            open(extracted_file, "rb") as extracted,
+        ):
+            assert original.read() == extracted.read()
 
     def test_cli_error_handling_wrong_password(
         self, test_image, test_text_file, temp_dir
@@ -272,6 +277,8 @@ class TestCLIIntegrationRSAMode:
         extracted_file = os.path.join(output_dir, os.path.basename(test_text_file))
         assert os.path.exists(extracted_file)
 
-        with open(test_text_file, "r") as original:
-            with open(extracted_file, "r") as extracted:
-                assert original.read() == extracted.read()
+        with (
+            open(test_text_file, "r") as original,
+            open(extracted_file, "r") as extracted,
+        ):
+            assert original.read() == extracted.read()

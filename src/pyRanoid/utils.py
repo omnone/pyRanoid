@@ -28,34 +28,25 @@ Utility functions for steganography operations.
 
 This module provides functions for encrypting files into images and decrypting
 files from images using steganography techniques (LSB - Least Significant Bit).
-It also handles file compression, encryption, and logging.
+The files are packed into a tar archive and encrypted before hiding.
 """
 
-import tarfile
-from PIL import Image
 import os
-from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa, padding
-import numpy as np
 import secrets
 import struct
-import logging
+import tarfile
+import tempfile
 
-logging.basicConfig(level=logging.DEBUG)
-
-try:
-    import gi
-
-    gi.require_version("GLib", "2.0")
-    from gi.repository import GLib
-except ImportError:
-    GLib = None
+import numpy as np
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+from PIL import Image
 
 CHUNK_SIZE = 64 * 1024
-HEADER_SIZE = 32
+LENGTH_HEADER_BITS = 32
 SALT_SIZE = 32
 NONCE_SIZE = 12
 TAG_SIZE = 16
@@ -64,15 +55,13 @@ ARGON2_TIME_COST = 3
 ARGON2_MEMORY_COST = 65536
 ARGON2_PARALLELISM = 4
 
-TAR_FILE_PATH = "output.tar.gz"
-FINAL_PNG_PATH = "output.png"
-ENCR_FILE_PATH = "output.prnd"
-
-MAGIC_BYTES = b"PRND"
-VERSION = 1
-
 RSA_KEY_SIZE = 4096
 PASSWORD_LENGTH = 32
+
+PASSWORD_LENGTH_FIELD_BYTES = 4
+SMALLEST_PAYLOAD_BYTES = PASSWORD_LENGTH_FIELD_BYTES + SALT_SIZE + NONCE_SIZE + TAG_SIZE
+
+WRONG_SECRET_MESSAGE = "Wrong password or key, or the image was modified"
 
 # --------------------------------------------------------------------------------------------
 
@@ -86,9 +75,7 @@ def generate_rsa_keypair(key_size=RSA_KEY_SIZE):
     :return: Tuple of (private_key, public_key).
     :rtype: tuple
     """
-    private_key = rsa.generate_private_key(
-        public_exponent=65537, key_size=key_size, backend=default_backend()
-    )
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=key_size)
     public_key = private_key.public_key()
     return private_key, public_key
 
@@ -174,10 +161,7 @@ def is_private_key_encrypted(filepath):
     if "Proc-Type: 4,ENCRYPTED" in pem_str:
         return True
 
-    if "BEGIN PRIVATE KEY" in pem_str or "BEGIN RSA PRIVATE KEY" in pem_str:
-        return False
-
-    return True
+    return not ("BEGIN PRIVATE KEY" in pem_str or "BEGIN RSA PRIVATE KEY" in pem_str)
 
 
 # --------------------------------------------------------------------------------------------
@@ -193,7 +177,10 @@ def load_private_key(filepath, password=None):
     :type password: str or None
     :return: The loaded RSA private key.
     :rtype: rsa.RSAPrivateKey
-    :raises ValueError: If the key is encrypted but no password provided, or password is incorrect.
+    :raises ValueError: If the key is encrypted but no password was given, a password was
+        given for a key that is not encrypted, or the password is wrong. A wrong password
+        usually fails the padding check, but about 1 in 256 decrypts to garbage that fails
+        key parsing instead, so that error also reports an incorrect password.
     """
     with open(filepath, "rb") as f:
         pem_data = f.read()
@@ -202,15 +189,16 @@ def load_private_key(filepath, password=None):
 
     try:
         private_key = serialization.load_pem_private_key(
-            pem_data, password=password_bytes, backend=default_backend()
+            pem_data, password=password_bytes
         )
     except TypeError as e:
-        raise ValueError(
-            "The private key is encrypted but no password was provided. "
-        ) from e
+        if password_bytes is None:
+            raise ValueError(
+                "The private key is encrypted but no password was provided."
+            ) from e
+        raise ValueError("The private key is not encrypted; omit its password.") from e
     except ValueError as e:
-        error_msg = str(e).lower()
-        if "bad decrypt" in error_msg or "incorrect password" in error_msg:
+        if password_bytes and b"ENCRYPTED" in pem_data:
             raise ValueError("Incorrect password for the private key.") from e
         raise
 
@@ -232,7 +220,7 @@ def load_public_key(filepath):
     with open(filepath, "rb") as f:
         pem_data = f.read()
 
-    public_key = serialization.load_pem_public_key(pem_data, backend=default_backend())
+    public_key = serialization.load_pem_public_key(pem_data)
 
     return public_key
 
@@ -305,53 +293,6 @@ def decrypt_password_with_rsa(encrypted_password, private_key):
 # --------------------------------------------------------------------------------------------
 
 
-def file_to_bin(file_path):
-    """
-    Convert a file to its binary string representation.
-
-    :param file_path: Path to the file to convert.
-    :type file_path: str
-    :return: Binary string representation of the file contents.
-    :rtype: str
-    """
-    with open(file_path, "rb") as file:
-        file_data = file.read()
-    return "".join(format(byte, "08b") for byte in file_data)
-
-
-# --------------------------------------------------------------------------------------------
-
-
-def str_to_bin(input):
-    """
-    Convert a string to its binary representation.
-
-    :param input: String to convert.
-    :type input: str
-    :return: Binary string representation of the input.
-    :rtype: str
-    """
-    return "".join(format(ord(char), "08b") for char in input)
-
-
-# --------------------------------------------------------------------------------------------
-
-
-def int_to_bin(x):
-    """
-    Convert an integer to its binary string representation.
-
-    :param x: Integer to convert.
-    :type x: int
-    :return: Binary string representation of the integer.
-    :rtype: str
-    """
-    return "{0:b}".format(x)
-
-
-# --------------------------------------------------------------------------------------------
-
-
 def encrypt_image(
     image_path, target_paths, output_path, password=None, rsa_public_key_path=None
 ):
@@ -372,8 +313,8 @@ def encrypt_image(
     :type password: str or None
     :param rsa_public_key_path: Path to RSA public key file (RSA mode). Mutually exclusive with password.
     :type rsa_public_key_path: str or None
-    :raises Exception: If encryption fails or image is too small for the files.
-    :raises ValueError: If neither or both password and rsa_public_key_path are provided.
+    :raises ValueError: If the image is too small for the files, or if neither or
+        both password and rsa_public_key_path are provided.
     """
     if (password is None and rsa_public_key_path is None) or (
         password is not None and rsa_public_key_path is not None
@@ -382,64 +323,46 @@ def encrypt_image(
             "Must provide either 'password' or 'rsa_public_key_path', but not both"
         )
 
+    encrypted_password = None
     if rsa_public_key_path:
         public_key = load_public_key(rsa_public_key_path)
-        random_password = generate_random_password()
-        encrypted_password = encrypt_password_with_rsa(random_password, public_key)
-        enc_path = encryption_handler(
-            target_paths, random_password, encrypted_password=encrypted_password
-        )
-    else:
-        enc_path = encryption_handler(target_paths, password, encrypted_password=None)
-
-    enc_len = os.path.getsize(enc_path)
+        password = generate_random_password()
+        encrypted_password = encrypt_password_with_rsa(password, public_key)
 
     img = Image.open(image_path).convert("RGB")
-
-    temp_png_path = None
-    if not image_path.lower().endswith(".png"):
-        import tempfile
-
-        temp_png_fd, temp_png_path = tempfile.mkstemp(suffix=".png")
-        os.close(temp_png_fd)
-        img.save(temp_png_path, "PNG")
-        img = Image.open(temp_png_path).convert("RGB")
-
     arr = np.array(img)
     flat = arr.flatten()
-    capacity = flat.size
 
-    bits_needed = (enc_len + 4) * 8
-    if bits_needed > capacity:
-        if temp_png_path and os.path.exists(temp_png_path):
-            os.remove(temp_png_path)
-        raise Exception("Image too small for data")
+    with tempfile.TemporaryDirectory() as work_dir:
+        tar_path = os.path.join(work_dir, "payload.tar")
+        encrypted_path = os.path.join(work_dir, "payload.prnd")
+        create_tar_archive(target_paths, tar_path)
+        encrypt_file(tar_path, encrypted_path, password, encrypted_password)
+        enc_len = os.path.getsize(encrypted_path)
 
-    header = struct.pack(">I", enc_len)
-    header_bits = np.unpackbits(np.frombuffer(header, dtype=np.uint8))
-    flat[: len(header_bits)] = (flat[: len(header_bits)] & 0xFE) | header_bits
+        bits_needed = LENGTH_HEADER_BITS + enc_len * 8
+        if bits_needed > flat.size:
+            raise ValueError(
+                f"Image too small for data: it can hold {flat.size // 8} bytes, "
+                f"the encrypted files need {bits_needed // 8}"
+            )
 
-    bit_offset = HEADER_SIZE
-    with open(enc_path, "rb") as f:
-        while True:
-            chunk = f.read(CHUNK_SIZE)
-            if not chunk:
-                break
+        header = struct.pack(">I", enc_len)
+        header_bits = np.unpackbits(np.frombuffer(header, dtype=np.uint8))
+        flat[:LENGTH_HEADER_BITS] = (flat[:LENGTH_HEADER_BITS] & 0xFE) | header_bits
 
-            chunk_bits = np.unpackbits(np.frombuffer(chunk, dtype=np.uint8))
-            chunk_size = len(chunk_bits)
-            flat[bit_offset : bit_offset + chunk_size] = (
-                flat[bit_offset : bit_offset + chunk_size] & 0xFE
-            ) | chunk_bits
-            bit_offset += chunk_size
+        bit_offset = LENGTH_HEADER_BITS
+        with open(encrypted_path, "rb") as f:
+            while chunk := f.read(CHUNK_SIZE):
+                chunk_bits = np.unpackbits(np.frombuffer(chunk, dtype=np.uint8))
+                chunk_end = bit_offset + len(chunk_bits)
+                flat[bit_offset:chunk_end] = (
+                    flat[bit_offset:chunk_end] & 0xFE
+                ) | chunk_bits
+                bit_offset = chunk_end
 
     final_img = Image.fromarray(flat.reshape(arr.shape), "RGB")
     final_img.save(output_path, "PNG")
-
-    if temp_png_path and os.path.exists(temp_png_path):
-        os.remove(temp_png_path)
-
-    os.remove(enc_path)
 
 
 # --------------------------------------------------------------------------------------------
@@ -449,7 +372,7 @@ def decrypt_image(
     image_path, output_dir, password=None, rsa_private_key_path=None, key_password=None
 ):
     """
-    Decrypt and extract a hidden file from an image.
+    Decrypt and extract hidden files from an image.
 
     This function supports two modes:
     1. Password mode: Uses a user-provided password directly
@@ -465,8 +388,10 @@ def decrypt_image(
     :type rsa_private_key_path: str or None
     :param key_password: Password to decrypt the RSA private key (if encrypted).
     :type key_password: str or None
-    :raises Exception: If decryption fails or image doesn't contain valid hidden data.
-    :raises ValueError: If neither or both password and rsa_private_key_path are provided.
+    :return: Names of the extracted files.
+    :rtype: list[str]
+    :raises ValueError: If the image holds no hidden data, the password or key is
+        wrong, or neither or both password and rsa_private_key_path are provided.
     """
     if (password is None and rsa_private_key_path is None) or (
         password is not None and rsa_private_key_path is not None
@@ -475,79 +400,67 @@ def decrypt_image(
             "Must provide either 'password' or 'rsa_private_key_path', but not both"
         )
 
-    img = Image.open(image_path).convert("RGB")
-    arr = np.array(img)
-    flat = arr.flatten()
-
-    header_bits = flat[:HEADER_SIZE] & 1
-    header_bytes = np.packbits(header_bits)
-    enc_len = struct.unpack(">I", header_bytes)[0]
-
-    bit_offset = HEADER_SIZE
-    bytes_remaining = enc_len
-
-    with open(ENCR_FILE_PATH, "wb") as f:
-        while bytes_remaining > 0:
-            chunk_bytes = min(CHUNK_SIZE, bytes_remaining)
-            chunk_bits_count = chunk_bytes * 8
-
-            chunk_bits = flat[bit_offset : bit_offset + chunk_bits_count] & 1
-
-            chunk_data = np.packbits(chunk_bits).tobytes()
-
-            f.write(chunk_data[:chunk_bytes])
-
-            bit_offset += chunk_bits_count
-            bytes_remaining -= chunk_bytes
-
+    private_key = None
     if rsa_private_key_path:
         private_key = load_private_key(rsa_private_key_path, key_password)
-        output_path = encryption_handler(
-            ENCR_FILE_PATH, None, private_key=private_key, decrypt=True
+
+    img = Image.open(image_path).convert("RGB")
+    flat = np.array(img).flatten()
+
+    header_bits = flat[:LENGTH_HEADER_BITS] & 1
+    enc_len = struct.unpack(">I", np.packbits(header_bits))[0]
+    fits_in_image = LENGTH_HEADER_BITS + enc_len * 8 <= flat.size
+    if enc_len < SMALLEST_PAYLOAD_BYTES or not fits_in_image:
+        raise ValueError("This image holds no pyRanoid data")
+
+    with tempfile.TemporaryDirectory() as work_dir:
+        encrypted_path = os.path.join(work_dir, "payload.prnd")
+        tar_path = os.path.join(work_dir, "payload.tar")
+
+        bit_offset = LENGTH_HEADER_BITS
+        bytes_remaining = enc_len
+        with open(encrypted_path, "wb") as f:
+            while bytes_remaining > 0:
+                chunk_bytes = min(CHUNK_SIZE, bytes_remaining)
+                chunk_end = bit_offset + chunk_bytes * 8
+                chunk_bits = flat[bit_offset:chunk_end] & 1
+                f.write(np.packbits(chunk_bits).tobytes())
+                bit_offset = chunk_end
+                bytes_remaining -= chunk_bytes
+
+        decrypt_file(
+            encrypted_path, tar_path, password=password, private_key=private_key
         )
-    else:
-        output_path = encryption_handler(ENCR_FILE_PATH, password, decrypt=True)
-
-    extract_tar_archive(output_path, output_dir)
-
-    files_extracted = get_tar_archive_files(output_path)
-
-    os.remove(ENCR_FILE_PATH)
-    os.remove(output_path)
-
-    return files_extracted
+        extract_tar_archive(tar_path, output_dir)
+        return get_tar_archive_files(tar_path)
 
 
 # --------------------------------------------------------------------------------------------
 
 
-def create_tar_archive(source_files, tar_filename=TAR_FILE_PATH):
+def create_tar_archive(source_files, tar_path):
     """
-    Create a tar archive containing one or more files.
+    Create an uncompressed tar archive containing one or more files.
 
     :param source_files: List of file paths to archive, or a single file path string.
     :type source_files: list[str] or str
-    :param tar_filename: Name for the tar archive file.
-    :type tar_filename: str
-    :return: Path to the created tar archive.
-    :rtype: str
+    :param tar_path: Path of the tar archive to write.
+    :type tar_path: str
+    :raises ValueError: If two files share a name, since one would overwrite the other on extraction.
     """
     if isinstance(source_files, str):
         source_files = [source_files]
 
-    if tar_filename.endswith(".tar.gz"):
-        tar_path = tar_filename[:-7] + ".tar"
-    elif tar_filename.endswith(".tar"):
-        tar_path = tar_filename
-    else:
-        tar_path = tar_filename + ".tar"
+    arcnames = [os.path.basename(os.path.normpath(path)) for path in source_files]
+    duplicate_names = sorted({name for name in arcnames if arcnames.count(name) > 1})
+    if duplicate_names:
+        raise ValueError(
+            f"Files to hide must have different names: {', '.join(duplicate_names)}"
+        )
 
     with tarfile.open(tar_path, "w") as tar:
-        for source_file in source_files:
-            arcname = os.path.basename(source_file)
+        for source_file, arcname in zip(source_files, arcnames):
             tar.add(source_file, arcname=arcname)
-
-    return tar_path
 
 
 # --------------------------------------------------------------------------------------------
@@ -610,66 +523,7 @@ def derive_key(password, salt):
         memory_cost=ARGON2_MEMORY_COST,
     )
 
-    key = kdf.derive(password_bytes)
-
-    password_bytes = b"\x00" * len(password_bytes)
-
-    return key
-
-
-# --------------------------------------------------------------------------------------------
-
-
-def encryption_handler(
-    target_filepaths, password, encrypted_password=None, private_key=None, decrypt=False
-):
-    """
-    Handle encryption or decryption of files using AES-256-GCM with Argon2id.
-
-    This function uses modern cryptographic best practices:
-    - AES-256-GCM for authenticated encryption
-    - Argon2id for password-based key derivation
-    - Optional RSA for password encryption/decryption
-    - Cryptographically secure random salts and nonces
-    - Authentication tags to prevent tampering
-
-    Supports two modes:
-    1. Password mode: encrypted_password is None, uses password directly
-    2. RSA mode: encrypted_password is provided (encryption) or private_key is provided (decryption)
-
-    :param target_filepaths: Path(s) to file(s) to encrypt or decrypt. Can be a string or list.
-    :type target_filepaths: str or list[str]
-    :param password: Password for encryption/decryption.
-    :type password: str or None
-    :param encrypted_password: RSA-encrypted password bytes (for RSA encryption mode).
-    :type encrypted_password: bytes or None
-    :param private_key: RSA private key for decrypting password (for RSA decryption mode).
-    :type private_key: rsa.RSAPrivateKey or None
-    :param decrypt: If True, decrypt the file; if False, encrypt it.
-    :type decrypt: bool
-    :return: Path to the output file.
-    :rtype: str
-    """
-    if decrypt:
-        if isinstance(target_filepaths, list):
-            target_filepath = target_filepaths[0]
-        else:
-            target_filepath = target_filepaths
-
-        target_filename = os.path.basename(target_filepath)
-        final_path = target_filename.split(".prnd")[0] + ".tar.gz"
-
-        if private_key:
-            decrypt_file(target_filepath, final_path, private_key=private_key)
-        else:
-            decrypt_file(target_filepath, final_path, password=password)
-    else:
-        tar_filename = create_tar_archive(target_filepaths)
-        final_path = tar_filename + ".prnd"
-        encrypt_file(tar_filename, final_path, password, encrypted_password)
-        os.remove(tar_filename)
-
-    return final_path
+    return kdf.derive(password_bytes)
 
 
 # --------------------------------------------------------------------------------------------
@@ -707,7 +561,7 @@ def encrypt_file(input_path, output_path, password, encrypted_password):
     nonce = secrets.token_bytes(NONCE_SIZE)
     key = derive_key(password, salt)
 
-    cipher = Cipher(algorithms.AES(key), modes.GCM(nonce), backend=default_backend())
+    cipher = Cipher(algorithms.AES(key), modes.GCM(nonce))
     encryptor = cipher.encryptor()
 
     with open(input_path, "rb") as input_file, open(output_path, "wb") as output_file:
@@ -764,7 +618,7 @@ def decrypt_file(input_path, output_path, password=None, private_key=None):
     :type private_key: rsa.RSAPrivateKey or None
     """
     with open(input_path, "rb") as input_file:
-        encrypted_password_len_bytes = input_file.read(4)
+        encrypted_password_len_bytes = input_file.read(PASSWORD_LENGTH_FIELD_BYTES)
         encrypted_password_len = struct.unpack(">I", encrypted_password_len_bytes)[0]
 
         if encrypted_password_len > 0:
@@ -773,7 +627,10 @@ def decrypt_file(input_path, output_path, password=None, private_key=None):
                     "File was encrypted with RSA mode but no private key provided"
                 )
             encrypted_password = input_file.read(encrypted_password_len)
-            password = decrypt_password_with_rsa(encrypted_password, private_key)
+            try:
+                password = decrypt_password_with_rsa(encrypted_password, private_key)
+            except ValueError:
+                raise ValueError(WRONG_SECRET_MESSAGE) from None
         else:
             if not password:
                 raise ValueError(
@@ -791,12 +648,15 @@ def decrypt_file(input_path, output_path, password=None, private_key=None):
         tag = input_file.read(TAG_SIZE)
 
         key = derive_key(password, salt)
-        cipher = Cipher(
-            algorithms.AES(key), modes.GCM(nonce, tag), backend=default_backend()
-        )
+        cipher = Cipher(algorithms.AES(key), modes.GCM(nonce, tag))
         decryptor = cipher.decryptor()
 
-        data_start = 4 + encrypted_password_len + SALT_SIZE + NONCE_SIZE
+        data_start = (
+            PASSWORD_LENGTH_FIELD_BYTES
+            + encrypted_password_len
+            + SALT_SIZE
+            + NONCE_SIZE
+        )
         input_file.seek(data_start)
         remaining = tag_pos - data_start
 
@@ -806,4 +666,7 @@ def decrypt_file(input_path, output_path, password=None, private_key=None):
                 remaining -= len(chunk)
                 output_file.write(decryptor.update(chunk))
 
-            output_file.write(decryptor.finalize())
+            try:
+                output_file.write(decryptor.finalize())
+            except InvalidTag:
+                raise ValueError(WRONG_SECRET_MESSAGE) from None

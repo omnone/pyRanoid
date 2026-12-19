@@ -10,7 +10,8 @@ import sys
 
 import pytest
 from PIL import Image
-import pyRanoid.utils as utils
+
+from pyRanoid import utils
 
 test_dir = os.path.dirname(__file__)
 src_dir = "../../"
@@ -44,9 +45,11 @@ class TestEncryptDecryptImagePasswordMode:
         extracted_file = os.path.join(output_dir, os.path.basename(test_text_file))
         assert os.path.exists(extracted_file)
 
-        with open(test_text_file, "r") as original:
-            with open(extracted_file, "r") as extracted:
-                assert original.read() == extracted.read()
+        with (
+            open(test_text_file, "r") as original,
+            open(extracted_file, "r") as extracted,
+        ):
+            assert original.read() == extracted.read()
 
     def test_encrypt_binary_file_password(
         self, test_image, test_binary_file, temp_dir, test_password
@@ -64,9 +67,11 @@ class TestEncryptDecryptImagePasswordMode:
         )
 
         extracted_file = os.path.join(output_dir, os.path.basename(test_binary_file))
-        with open(test_binary_file, "rb") as original:
-            with open(extracted_file, "rb") as extracted:
-                assert original.read() == extracted.read()
+        with (
+            open(test_binary_file, "rb") as original,
+            open(extracted_file, "rb") as extracted,
+        ):
+            assert original.read() == extracted.read()
 
     def test_decrypt_with_wrong_password(self, test_image, test_text_file, temp_dir):
         """Test that decryption fails with wrong password."""
@@ -81,7 +86,7 @@ class TestEncryptDecryptImagePasswordMode:
             test_image, [test_text_file], encrypted_image, password=correct_password
         )
 
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError, match="Wrong password or key"):
             utils.decrypt_image(
                 encrypted_image, output_dir=output_dir, password=wrong_password
             )
@@ -123,9 +128,11 @@ class TestEncryptDecryptImageRSAMode:
         extracted_file = os.path.join(output_dir, os.path.basename(test_text_file))
         assert os.path.exists(extracted_file)
 
-        with open(test_text_file, "r") as original:
-            with open(extracted_file, "r") as extracted:
-                assert original.read() == extracted.read()
+        with (
+            open(test_text_file, "r") as original,
+            open(extracted_file, "r") as extracted,
+        ):
+            assert original.read() == extracted.read()
 
     def test_encrypt_binary_file_rsa(self, test_image, test_binary_file, temp_dir):
         """Test encrypting a binary file with RSA mode."""
@@ -152,9 +159,11 @@ class TestEncryptDecryptImageRSAMode:
         )
 
         extracted_file = os.path.join(output_dir, os.path.basename(test_binary_file))
-        with open(test_binary_file, "rb") as original:
-            with open(extracted_file, "rb") as extracted:
-                assert original.read() == extracted.read()
+        with (
+            open(test_binary_file, "rb") as original,
+            open(extracted_file, "rb") as extracted,
+        ):
+            assert original.read() == extracted.read()
 
     def test_decrypt_with_wrong_key(self, test_image, test_text_file, temp_dir):
         """Test that decryption fails with wrong RSA key."""
@@ -162,7 +171,7 @@ class TestEncryptDecryptImageRSAMode:
         output_dir = os.path.join(temp_dir, "decrypted_wrong_key")
         os.makedirs(output_dir, exist_ok=True)
 
-        private_key1, public_key1 = utils.generate_rsa_keypair()
+        _private_key1, public_key1 = utils.generate_rsa_keypair()
         private_key2, _ = utils.generate_rsa_keypair()
 
         public_key_path = os.path.join(temp_dir, "public_key_correct.pem")
@@ -177,7 +186,7 @@ class TestEncryptDecryptImageRSAMode:
             rsa_public_key_path=public_key_path,
         )
 
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError, match="Wrong password or key"):
             utils.decrypt_image(
                 encrypted_image,
                 output_dir=output_dir,

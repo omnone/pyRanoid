@@ -7,23 +7,24 @@ from images using an interactive terminal interface.
 """
 
 import argparse
-import sys
 import getpass
+import os
+import sys
+import textwrap
 from pathlib import Path
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
+
 from .utils import (
-    encrypt_image,
     decrypt_image,
+    encrypt_image,
     generate_rsa_keypair,
+    is_private_key_encrypted,
     save_private_key,
     save_public_key,
-    is_private_key_encrypted,
 )
-import os
-import textwrap
-
 
 console = Console()
 
@@ -93,16 +94,12 @@ def encrypt_command(args):
     validate_path(args.image, must_exist=True)
     validate_path(args.target, must_exist=True)
 
-    if args.public_key and args.password:
-        console.print(
-            "[red]Error: Cannot use both --public-key and --password. Choose one mode.[/red]"
+    if args.public_key:
+        validate_path(args.public_key, must_exist=True)
+    else:
+        password = (
+            args.password if args.password is not True else get_password(verify=True)
         )
-        sys.exit(1)
-    elif not args.public_key and not args.password:
-        console.print(
-            "[red]Error: Must provide either --public-key (RSA mode) or --password (password mode).[/red]"
-        )
-        sys.exit(1)
 
     try:
         with console.status(
@@ -110,7 +107,6 @@ def encrypt_command(args):
             spinner="dots",
         ):
             if args.public_key:
-                validate_path(args.public_key, must_exist=True)
                 encrypt_image(
                     args.image,
                     args.target,
@@ -125,11 +121,6 @@ def encrypt_command(args):
                     "[yellow]Note: A random password was generated and encrypted with your RSA public key.[/yellow]"
                 )
             else:
-                password = (
-                    args.password
-                    if args.password is not True
-                    else get_password(verify=True)
-                )
                 encrypt_image(
                     args.image,
                     args.target,
@@ -158,17 +149,6 @@ def decrypt_command(args):
             f"[yellow]Warning: Output directory '{args.output_dir}' does not exist. Creating it...[/yellow]"
         )
         output_dir.mkdir(parents=True, exist_ok=True)
-
-    if args.private_key and args.password:
-        console.print(
-            "[red]Error: Cannot use both --private-key and --password. Choose one mode.[/red]"
-        )
-        sys.exit(1)
-    elif not args.private_key and not args.password:
-        console.print(
-            "[red]Error: Must provide either --private-key (RSA mode) or --password (password mode).[/red]"
-        )
-        sys.exit(1)
 
     try:
         if args.private_key:

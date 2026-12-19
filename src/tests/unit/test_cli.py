@@ -488,8 +488,8 @@ class TestKeygenCommand:
         self, mock_save_public, mock_save_private, mock_generate, mock_input, temp_dir
     ):
         """Test keygen command without password protection."""
-        from cryptography.hazmat.primitives.asymmetric import rsa
         from cryptography.hazmat.backends import default_backend
+        from cryptography.hazmat.primitives.asymmetric import rsa
 
         private_key = rsa.generate_private_key(
             public_exponent=65537, key_size=2048, backend=default_backend()
@@ -525,8 +525,8 @@ class TestKeygenCommand:
         temp_dir,
     ):
         """Test keygen command with password protection."""
-        from cryptography.hazmat.primitives.asymmetric import rsa
         from cryptography.hazmat.backends import default_backend
+        from cryptography.hazmat.primitives.asymmetric import rsa
 
         private_key = rsa.generate_private_key(
             public_exponent=65537, key_size=2048, backend=default_backend()

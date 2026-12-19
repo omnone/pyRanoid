@@ -2,7 +2,6 @@
 Unit tests for pyRanoid utils module.
 
 Tests all utility functions including:
-- Binary conversion functions
 - Cryptographic functions
 - Tar archive operations
 """
@@ -12,6 +11,7 @@ import sys
 import tarfile
 
 import pytest
+from PIL import Image
 
 test_dir = os.path.dirname(__file__)
 src_dir = "../../"
@@ -20,96 +20,56 @@ sys.path.insert(0, os.path.abspath(os.path.join(test_dir, src_dir)))
 import pyRanoid.utils as utils  # noqa: E402
 
 
-class TestConversionFunctions:
-    """Test binary conversion functions."""
-
-    def test_file_to_bin(self, test_text_file):
-        """Test converting a file to binary string."""
-        result = utils.file_to_bin(test_text_file)
-
-        assert isinstance(result, str)
-        assert all(c in "01" for c in result)
-
-        with open(test_text_file, "rb") as f:
-            file_size = len(f.read())
-        assert len(result) == file_size * 8
-
-    def test_str_to_bin(self):
-        """Test converting a string to binary."""
-        test_str = "Hello"
-        result = utils.str_to_bin(test_str)
-
-        assert isinstance(result, str)
-        assert all(c in "01" for c in result)
-        assert len(result) == len(test_str) * 8
-        assert utils.str_to_bin("A") == "01000001"
-
-    def test_int_to_bin(self):
-        """Test converting an integer to binary."""
-        assert utils.int_to_bin(0) == "0"
-        assert utils.int_to_bin(1) == "1"
-        assert utils.int_to_bin(5) == "101"
-        assert utils.int_to_bin(255) == "11111111"
-
-
 class TestTarArchiveFunctions:
     """Test tar archive creation and extraction."""
 
     def test_create_tar_archive(self, test_text_file, temp_dir):
         """Test creating a tar archive."""
-        original_dir = os.getcwd()
-        os.chdir(temp_dir)
+        archive_path = os.path.join(temp_dir, "test_archive.tar")
+        utils.create_tar_archive(test_text_file, archive_path)
 
-        try:
-            tar_filename = "test_archive.tar.gz"
-            archive_path = utils.create_tar_archive(test_text_file, tar_filename)
+        with tarfile.open(archive_path, "r") as tar:
+            assert os.path.basename(test_text_file) in tar.getnames()
 
-            assert os.path.exists(archive_path)
+    def test_create_tar_archive_rejects_duplicate_names(self, test_text_file, temp_dir):
+        """Two files with the same name would overwrite each other on extraction."""
+        other_dir = os.path.join(temp_dir, "other")
+        os.makedirs(other_dir)
+        same_name_file = os.path.join(other_dir, os.path.basename(test_text_file))
+        with open(same_name_file, "w") as f:
+            f.write("different content")
 
-            with tarfile.open(archive_path, "r") as tar:
-                members = tar.getnames()
-                assert os.path.basename(test_text_file) in members
-        finally:
-            os.chdir(original_dir)
+        with pytest.raises(ValueError, match="different names: test_file.txt"):
+            utils.create_tar_archive(
+                [test_text_file, same_name_file], os.path.join(temp_dir, "dup.tar")
+            )
 
     def test_get_tar_archive_files(self, test_text_file, temp_dir):
         """Test getting files from a tar archive."""
-        original_dir = os.getcwd()
-        os.chdir(temp_dir)
+        archive_path = os.path.join(temp_dir, "test_file.tar")
+        utils.create_tar_archive(test_text_file, archive_path)
 
-        try:
-            tar_filename = "test_file.tar.gz"
-            archive_path = utils.create_tar_archive(test_text_file, tar_filename)
+        files = utils.get_tar_archive_files(archive_path)
 
-            files = utils.get_tar_archive_files(archive_path)
-
-            assert isinstance(files, list)
-            assert os.path.basename(test_text_file) in files
-        finally:
-            os.chdir(original_dir)
+        assert isinstance(files, list)
+        assert os.path.basename(test_text_file) in files
 
     def test_extract_tar_archive(self, test_text_file, temp_dir):
         """Test extracting a tar archive."""
-        original_dir = os.getcwd()
-        os.chdir(temp_dir)
+        archive_path = os.path.join(temp_dir, "extracted_file.tar")
+        utils.create_tar_archive(test_text_file, archive_path)
 
-        try:
-            tar_filename = "extracted_file.tar.gz"
-            archive_path = utils.create_tar_archive(test_text_file, tar_filename)
+        output_dir = os.path.join(temp_dir, "extracted")
+        os.makedirs(output_dir, exist_ok=True)
 
-            output_dir = os.path.join(temp_dir, "extracted")
-            os.makedirs(output_dir, exist_ok=True)
+        utils.extract_tar_archive(archive_path, output_dir)
 
-            utils.extract_tar_archive(archive_path, output_dir)
-
-            extracted_file = os.path.join(output_dir, os.path.basename(test_text_file))
-            assert os.path.exists(extracted_file)
-
-            with open(test_text_file, "r") as original:
-                with open(extracted_file, "r") as extracted:
-                    assert original.read() == extracted.read()
-        finally:
-            os.chdir(original_dir)
+        extracted_file = os.path.join(output_dir, os.path.basename(test_text_file))
+        with (
+            open(test_text_file, "r") as original,
+            open(extracted_file, "r") as extracted,
+        ):
+            assert original.read() == extracted.read()
 
 
 class TestRSAFunctions:
@@ -277,9 +237,11 @@ class TestCryptographicFunctions:
         utils.decrypt_file(encrypted_path, decrypted_path, private_key=private_key)
         assert os.path.exists(decrypted_path)
 
-        with open(test_text_file, "rb") as original:
-            with open(decrypted_path, "rb") as decrypted:
-                assert original.read() == decrypted.read()
+        with (
+            open(test_text_file, "rb") as original,
+            open(decrypted_path, "rb") as decrypted,
+        ):
+            assert original.read() == decrypted.read()
 
     def test_encrypt_decrypt_file_password_mode(self, test_text_file, temp_dir):
         """Test file encryption and decryption with password mode."""
@@ -300,9 +262,11 @@ class TestCryptographicFunctions:
         utils.decrypt_file(encrypted_path, decrypted_path, password=password)
         assert os.path.exists(decrypted_path)
 
-        with open(test_text_file, "rb") as original:
-            with open(decrypted_path, "rb") as decrypted:
-                assert original.read() == decrypted.read()
+        with (
+            open(test_text_file, "rb") as original,
+            open(decrypted_path, "rb") as decrypted,
+        ):
+            assert original.read() == decrypted.read()
 
     def test_decrypt_with_wrong_password(self, test_text_file, temp_dir):
         """Test that decryption fails with wrong password."""
@@ -316,12 +280,12 @@ class TestCryptographicFunctions:
             test_text_file, encrypted_path, password, encrypted_password=None
         )
 
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError, match="Wrong password or key"):
             utils.decrypt_file(encrypted_path, decrypted_path, password=wrong_password)
 
     def test_decrypt_with_wrong_key(self, test_text_file, temp_dir):
         """Test that decryption fails with wrong RSA key."""
-        private_key1, public_key1 = utils.generate_rsa_keypair()
+        _private_key1, public_key1 = utils.generate_rsa_keypair()
         private_key2, _ = utils.generate_rsa_keypair()
 
         password = "CorrectPassword123!"
@@ -332,56 +296,8 @@ class TestCryptographicFunctions:
 
         utils.encrypt_file(test_text_file, encrypted_path, password, encrypted_password)
 
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError, match="Wrong password or key"):
             utils.decrypt_file(encrypted_path, decrypted_path, private_key=private_key2)
-
-    def test_encryption_handler_encrypt(self, test_text_file, temp_dir):
-        """Test encryption handler in encrypt mode with RSA."""
-        private_key, public_key = utils.generate_rsa_keypair()
-        password = "TestPass123!"
-        encrypted_password = utils.encrypt_password_with_rsa(password, public_key)
-
-        original_dir = os.getcwd()
-        os.chdir(temp_dir)
-
-        try:
-            result_path = utils.encryption_handler(
-                test_text_file,
-                password,
-                encrypted_password=encrypted_password,
-                decrypt=False,
-            )
-
-            assert os.path.exists(result_path)
-            assert result_path.endswith(".prnd")
-        finally:
-            os.chdir(original_dir)
-
-    def test_encryption_handler_decrypt(self, test_text_file, temp_dir):
-        """Test encryption handler in decrypt mode with RSA."""
-        private_key, public_key = utils.generate_rsa_keypair()
-        password = "TestPass123!"
-        encrypted_password = utils.encrypt_password_with_rsa(password, public_key)
-
-        original_dir = os.getcwd()
-        os.chdir(temp_dir)
-
-        try:
-            encrypted_path = utils.encryption_handler(
-                test_text_file,
-                password,
-                encrypted_password=encrypted_password,
-                decrypt=False,
-            )
-            assert os.path.exists(encrypted_path)
-
-            decrypted_path = utils.encryption_handler(
-                encrypted_path, None, private_key=private_key, decrypt=True
-            )
-            assert os.path.exists(decrypted_path)
-            assert decrypted_path.endswith(".tar.gz")
-        finally:
-            os.chdir(original_dir)
 
 
 class TestConstants:
@@ -390,7 +306,7 @@ class TestConstants:
     def test_constants_defined(self):
         """Test that all required constants are defined."""
         assert hasattr(utils, "CHUNK_SIZE")
-        assert hasattr(utils, "HEADER_SIZE")
+        assert hasattr(utils, "LENGTH_HEADER_BITS")
         assert hasattr(utils, "SALT_SIZE")
         assert hasattr(utils, "NONCE_SIZE")
         assert hasattr(utils, "TAG_SIZE")
@@ -398,13 +314,11 @@ class TestConstants:
         assert hasattr(utils, "ARGON2_TIME_COST")
         assert hasattr(utils, "ARGON2_MEMORY_COST")
         assert hasattr(utils, "ARGON2_PARALLELISM")
-        assert hasattr(utils, "MAGIC_BYTES")
-        assert hasattr(utils, "VERSION")
 
     def test_constants_values(self):
         """Test that constants have sensible values."""
         assert utils.CHUNK_SIZE > 0
-        assert utils.HEADER_SIZE == 32
+        assert utils.LENGTH_HEADER_BITS == 32
         assert utils.SALT_SIZE == 32
         assert utils.NONCE_SIZE == 12
         assert utils.TAG_SIZE == 16
@@ -412,14 +326,6 @@ class TestConstants:
         assert utils.ARGON2_TIME_COST > 0
         assert utils.ARGON2_MEMORY_COST > 0
         assert utils.ARGON2_PARALLELISM > 0
-        assert utils.MAGIC_BYTES == b"PRND"
-        assert utils.VERSION == 1
-
-    def test_file_path_constants(self):
-        """Test file path constants."""
-        assert utils.TAR_FILE_PATH == "output.tar.gz"
-        assert utils.FINAL_PNG_PATH == "output.png"
-        assert utils.ENCR_FILE_PATH == "output.prnd"
 
 
 class TestImageEncryptionDecryption:
@@ -449,9 +355,11 @@ class TestImageEncryptionDecryption:
         extracted_file_path = os.path.join(output_dir, os.path.basename(test_text_file))
         assert os.path.exists(extracted_file_path)
 
-        with open(test_text_file, "r") as original:
-            with open(extracted_file_path, "r") as extracted:
-                assert original.read() == extracted.read()
+        with (
+            open(test_text_file, "r") as original,
+            open(extracted_file_path, "r") as extracted,
+        ):
+            assert original.read() == extracted.read()
 
     def test_encrypt_decrypt_image_rsa_mode(self, test_image, test_text_file, temp_dir):
         """Test encrypting and decrypting with RSA mode."""
@@ -484,9 +392,11 @@ class TestImageEncryptionDecryption:
         extracted_file_path = os.path.join(output_dir, os.path.basename(test_text_file))
         assert os.path.exists(extracted_file_path)
 
-        with open(test_text_file, "r") as original:
-            with open(extracted_file_path, "r") as extracted:
-                assert original.read() == extracted.read()
+        with (
+            open(test_text_file, "r") as original,
+            open(extracted_file_path, "r") as extracted,
+        ):
+            assert original.read() == extracted.read()
 
     def test_encrypt_decrypt_multiple_files_password_mode(
         self, test_image, test_text_file, test_binary_file, temp_dir
@@ -558,3 +468,68 @@ class TestImageEncryptionDecryption:
 
         with pytest.raises(ValueError):
             utils.decrypt_image(test_image, output_dir=output_dir)
+
+    def test_decrypt_image_without_hidden_data(self, test_image, temp_dir):
+        """A plain image gives a clear error, not a misleading one about modes."""
+        with pytest.raises(ValueError, match="holds no pyRanoid data"):
+            utils.decrypt_image(test_image, output_dir=temp_dir, password="any")
+
+    def test_decrypt_black_image_reads_as_no_data(self, temp_dir):
+        """An all-black image reads as length 0, too short to be a payload."""
+        image_path = os.path.join(temp_dir, "black.png")
+        Image.new("RGB", (100, 100)).save(image_path)
+
+        with pytest.raises(ValueError, match="holds no pyRanoid data"):
+            utils.decrypt_image(image_path, output_dir=temp_dir, password="any")
+
+
+class TestNoLeftoverFiles:
+    """Intermediate files must never land in, or stay in, the working directory."""
+
+    @pytest.fixture
+    def empty_cwd(self, temp_dir, monkeypatch):
+        """Run the test from an empty working directory."""
+        work_dir = os.path.join(temp_dir, "cwd")
+        os.makedirs(work_dir)
+        monkeypatch.chdir(work_dir)
+        return work_dir
+
+    def test_successful_roundtrip(
+        self, empty_cwd, test_image, test_text_file, temp_dir
+    ):
+        """Hiding and extracting leave nothing in the working directory."""
+        output_image = os.path.join(temp_dir, "stego.png")
+        output_dir = os.path.join(temp_dir, "extracted")
+        os.makedirs(output_dir)
+
+        utils.encrypt_image(test_image, test_text_file, output_image, password="pw")
+        utils.decrypt_image(output_image, output_dir=output_dir, password="pw")
+
+        assert os.listdir(empty_cwd) == []
+
+    def test_wrong_password(self, empty_cwd, test_image, test_text_file, temp_dir):
+        """A failed extraction leaves nothing behind."""
+        output_image = os.path.join(temp_dir, "stego.png")
+        output_dir = os.path.join(temp_dir, "extracted")
+        os.makedirs(output_dir)
+        utils.encrypt_image(test_image, test_text_file, output_image, password="right")
+
+        with pytest.raises(ValueError, match="Wrong password or key"):
+            utils.decrypt_image(output_image, output_dir=output_dir, password="wrong")
+
+        assert os.listdir(empty_cwd) == []
+        assert os.listdir(output_dir) == []
+
+    def test_image_too_small(
+        self, empty_cwd, small_test_image, large_test_file, temp_dir
+    ):
+        """A failed hide leaves nothing behind."""
+        with pytest.raises(ValueError, match="Image too small for data"):
+            utils.encrypt_image(
+                small_test_image,
+                large_test_file,
+                os.path.join(temp_dir, "x.png"),
+                password="pw",
+            )
+
+        assert os.listdir(empty_cwd) == []
