@@ -8,7 +8,9 @@ from images using an interactive terminal interface.
 
 import argparse
 import getpass
+import importlib.util
 import os
+import shutil
 import sys
 import textwrap
 from pathlib import Path
@@ -17,6 +19,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
+from . import APP_ID
 from .utils import (
     check_png_output,
     decrypt_image,
@@ -30,6 +33,16 @@ from .utils import (
 )
 
 console = Console()
+
+DESKTOP_ENTRY = """[Desktop Entry]
+Type=Application
+Name=pyRanoid
+Comment=Hide encrypted files inside images
+Exec="{python}" -m pyRanoid.gui
+Icon={app_id}
+Terminal=false
+Categories=Utility;
+"""
 
 # --------------------------------------------------------------------------------------------
 
@@ -256,6 +269,40 @@ def capacity_command(args):
 # --------------------------------------------------------------------------------------------
 
 
+def install_launcher_command(args):
+    """Handle the install-launcher command: add the GUI to the desktop's app menu."""
+    if importlib.util.find_spec("gi") is None:
+        console.print(
+            '[red]Error: the GUI is not installed. Install "pyranoid[gui]" first.[/red]'
+        )
+        sys.exit(1)
+
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    icon_dir = os.path.join(data_home, "icons", "hicolor", "512x512", "apps")
+    applications_dir = os.path.join(data_home, "applications")
+    desktop_path = os.path.join(applications_dir, f"{APP_ID}.desktop")
+    exec_python = sys.executable.replace("%", "%%")
+
+    try:
+        os.makedirs(icon_dir, exist_ok=True)
+        os.makedirs(applications_dir, exist_ok=True)
+        package_dir = os.path.dirname(__file__)
+        icon_path = shutil.copy(os.path.join(package_dir, f"{APP_ID}.png"), icon_dir)
+        with open(desktop_path, "w") as f:
+            f.write(DESKTOP_ENTRY.format(python=exec_python, app_id=APP_ID))
+    except OSError as e:
+        console.print(f"[red]Error installing the launcher: {e}[/red]")
+        sys.exit(1)
+
+    console.print("[green]✓ pyRanoid is now in your app menu.[/green]")
+    console.print(f"[green]  Launcher: {desktop_path}[/green]")
+    console.print(f"[green]  Icon: {icon_path}[/green]")
+    console.print("[yellow]Delete these two files to remove it.[/yellow]")
+
+
+# --------------------------------------------------------------------------------------------
+
+
 def keygen_command(args):
     """Handle the keygen command to generate RSA key pairs."""
     try:
@@ -381,6 +428,10 @@ def main():
         help="Password for RSA private key (if encrypted)",
     )
 
+    subparsers.add_parser(
+        "install-launcher", help="Add the GUI to your desktop's app menu"
+    )
+
     capacity_parser = subparsers.add_parser(
         "capacity", help="Show how much an image can hide"
     )
@@ -408,6 +459,8 @@ def main():
         encrypt_command(args)
     elif args.command == "decrypt":
         decrypt_command(args)
+    elif args.command == "install-launcher":
+        install_launcher_command(args)
     elif args.command == "capacity":
         capacity_command(args)
     elif args.command == "keygen":

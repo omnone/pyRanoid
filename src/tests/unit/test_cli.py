@@ -612,3 +612,66 @@ class TestMultipleFilesAndCapacity:
         cli.capacity_command(args)
 
         assert "can hide about 364.0 KB" in capsys.readouterr().out
+
+
+class TestInstallLauncher:
+    """install-launcher writes a desktop entry and icon under XDG_DATA_HOME."""
+
+    @patch("sys.argv", ["pyranoid", "install-launcher"])
+    @patch("pyRanoid.cli.install_launcher_command")
+    def test_main_runs_install_launcher(self, mock_install_launcher_cmd):
+        cli.main()
+
+        mock_install_launcher_cmd.assert_called_once()
+
+    def test_writes_desktop_entry_and_icon(self, temp_dir, monkeypatch):
+        monkeypatch.setenv("XDG_DATA_HOME", temp_dir)
+
+        cli.install_launcher_command(MagicMock())
+
+        desktop_path = os.path.join(
+            temp_dir, "applications", "io.github.omnone.pyRanoid.desktop"
+        )
+        with open(desktop_path) as f:
+            entry = f.read()
+        assert f'Exec="{sys.executable}" -m pyRanoid.gui' in entry
+        assert "Icon=io.github.omnone.pyRanoid" in entry
+        assert os.path.exists(
+            os.path.join(
+                temp_dir, "icons/hicolor/512x512/apps/io.github.omnone.pyRanoid.png"
+            )
+        )
+
+    def test_escapes_percent_in_the_python_path(self, temp_dir, monkeypatch):
+        monkeypatch.setenv("XDG_DATA_HOME", temp_dir)
+        monkeypatch.setattr(cli.sys, "executable", "/opt/100%/bin/python")
+
+        cli.install_launcher_command(MagicMock())
+
+        desktop_path = os.path.join(
+            temp_dir, "applications", "io.github.omnone.pyRanoid.desktop"
+        )
+        with open(desktop_path) as f:
+            assert 'Exec="/opt/100%%/bin/python" -m pyRanoid.gui' in f.read()
+
+    def test_reports_a_write_error(self, temp_dir, monkeypatch, capsys):
+        monkeypatch.setenv("XDG_DATA_HOME", temp_dir)
+
+        def refuse(*_args, **_kwargs):
+            raise PermissionError("read-only")
+
+        monkeypatch.setattr(cli.os, "makedirs", refuse)
+
+        with pytest.raises(SystemExit):
+            cli.install_launcher_command(MagicMock())
+
+        assert "Error installing the launcher: read-only" in capsys.readouterr().out
+
+    def test_refuses_without_the_gui(self, temp_dir, monkeypatch):
+        monkeypatch.setenv("XDG_DATA_HOME", temp_dir)
+        monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None)
+
+        with pytest.raises(SystemExit):
+            cli.install_launcher_command(MagicMock())
+
+        assert os.listdir(temp_dir) == []

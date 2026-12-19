@@ -5,10 +5,10 @@ Tests password scoring logic and other testable GUI components.
 Full GUI testing requires a GTK environment.
 """
 
-import pytest
-import sys
 import os
-from unittest.mock import patch
+import sys
+
+import pytest
 
 test_dir = os.path.dirname(__file__)
 src_dir = "../../"
@@ -129,91 +129,28 @@ class TestPasswordScoring:
             )
 
     def _calculate_password_score(self, password):
-        """Calculate password score using the same logic as the GUI."""
-        score = 0
-
-        if len(password) >= 8:
-            score += 1
-
-        if any(char.isupper() for char in password):
-            score += 1
-        if any(char.islower() for char in password):
-            score += 1
-        if any(char.isdigit() for char in password):
-            score += 1
-        if any(not char.isalnum() for char in password):
-            score += 1
-
-        unique_chars = set(password)
-        if len(unique_chars) >= len(password) / 2:
-            score += 1
-
-        return score
+        """Score a password with the GUI's own scoring function."""
+        gui = pytest.importorskip("pyRanoid.gui")
+        return gui.pyRanoid.password_score(password)
 
 
 class TestGUIModuleStructure:
-    """Test GUI module structure and imports."""
+    """Test GUI module structure."""
 
-    def test_gui_module_imports(self):
-        """Test that GUI module can be imported."""
-        try:
-            from pyRanoid import gui
-
-            assert hasattr(gui, "pyRanoid")
-        except ImportError as e:
-            pytest.skip(f"GUI module requires GTK: {e}")
-
-    def test_gui_class_exists(self):
-        """Test that pyRanoid class exists in GUI module."""
-        try:
-            from pyRanoid.gui import pyRanoid
-
-            assert pyRanoid is not None
-        except ImportError:
-            pytest.skip("GUI module requires GTK")
-
-    def test_gui_module_has_main_class(self):
-        """Test that GUI module has the main class."""
-        try:
-            from pyRanoid import gui
-
-            assert hasattr(gui, "pyRanoid")
-            assert gui.pyRanoid is not None
-        except ImportError:
-            pytest.skip("GTK not available")
-
-    def test_gui_imports_successfully(self):
-        """Test that GUI module imports successfully."""
-        try:
-            from pyRanoid import gui
-
-            # GUI module should be importable
-            assert gui is not None
-        except ImportError:
-            pytest.skip("GTK not available")
-
-    @patch("gi.repository.Gtk")
-    @patch("gi.repository.GdkPixbuf")
-    @patch("gi.repository.GLib")
-    def test_gui_has_required_methods(self, mock_glib, mock_pixbuf, mock_gtk):
+    def test_gui_has_required_methods(self):
         """Test that GUI class has required methods."""
-        try:
-            from pyRanoid.gui import pyRanoid
+        gui = pytest.importorskip("pyRanoid.gui")
+        expected_methods = [
+            "password_score",
+            "update_password_strength",
+            "show_error_dialog",
+            "clear_all_fields",
+            "op_handler",
+            "start_hide",
+            "start_extract",
+            "select_image_file",
+            "select_target_file",
+        ]
 
-            expected_methods = [
-                "password_score",
-                "update_password_strength",
-                "show_error_dialog",
-                "show_info_dialog",
-                "clear_all_fields",
-                "op_handler",
-                "encrypt_image",
-                "decrypt_image",
-                "select_image_file",
-                "select_target_file",
-            ]
-
-            for method_name in expected_methods:
-                assert hasattr(pyRanoid, method_name), f"Missing method: {method_name}"
-        except Exception as e:
-            pytest.skip(f"Could not test GUI class: {e}")
+        for method_name in expected_methods:
+            assert hasattr(gui.pyRanoid, method_name), f"Missing method: {method_name}"

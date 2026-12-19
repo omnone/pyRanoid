@@ -1,206 +1,133 @@
 # pyRanoid 🔒
 
-![Tests](https://github.com/omnone/pyRanoid/workflows/Tests/badge.svg) ![Python](https://img.shields.io/badge/python-3.11+-blue.svg) ![License](https://img.shields.io/badge/license-MIT-green.svg)
+![CI](https://github.com/omnone/pyRanoid/actions/workflows/ci.yaml/badge.svg) ![Python](https://img.shields.io/badge/python-3.11+-blue.svg) ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
-**pyRanoid** is a Python tool for secure file concealment. It uses LSB steganography to hide files inside images. The file data is encrypted with AES-256-GCM. The program supports two methods for generating the AES key: either using a hardcoded user password or generating a random one. In the latter case, the random password is securely encrypted using RSA keys before use. This combination of RSA, AES, and steganography ensures your sensitive data is both encrypted and hidden from plain sight.
+**Hide files inside an ordinary-looking image.** pyRanoid compresses and encrypts your files, then tucks them into the lowest bit of each pixel's colors. The picture looks the same; only someone with the password or the private key can get the files back.
 
-<img src="screenshot.png" width="650" height="410">
+<p align="center">
+  <img src="screenshot.png" width="420" alt="pyRanoid hiding two files in a sunset picture">
+</p>
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Your files] --> B[tar + gzip]
+    B --> C["AES-256-GCM<br/>(key from Argon2id)"]
+    C --> D["Lowest bit of each<br/>pixel color"]
+    D --> E[PNG image]
+```
+
+Pick one of two ways to protect the files:
+
+- **Password**: the encryption key is derived from your password with Argon2id, which makes guessing passwords slow and expensive.
+- **RSA key**: pyRanoid encrypts with a random password and stores that password encrypted with your RSA public key (4096-bit, OAEP). Only the matching private key can extract the files, so nothing secret has to be shared.
+
+AES-GCM is authenticated: a wrong password, a wrong key or an edited image gives a clear error, never garbage files.
 
 ## Features
 
-### Security
-- **AES-256-GCM Encryption**: Authenticated encryption using the Advanced Encryption Standard with 256-bit keys
-- **Argon2id Key Derivation**: Memory-hard password-based key derivation that resists GPU cracking
-- **Random Salt & IV**: Each encryption uses unique randomly generated salt and initialization vectors
-- **Cryptographic Integrity**: Built on the industry-standard `cryptography` library
+- Hide one or many files in a PNG or JPG; the result is always a lossless PNG
+- See how much an image can hold before you start
+- GTK4 / libadwaita app with drag and drop, a live "fits" check, password strength and dark mode
+- Command-line tool for scripts and terminals
+- Password-protected RSA private keys, generated with `pyranoid keygen`
+- Images made with any version since the 2025 rewrite still open
 
-### Steganography
-- **LSB Technique**: Hides encrypted data in the least significant bits of image pixels
-- **Lossless Format**: Works with PNG images to preserve data integrity
-- **Dimension Preservation**: Maintains original image dimensions and visual quality
-- **Capacity Calculation**: Automatically checks if the carrier image can hold the encrypted data
+## Install
 
-### User Interface
-- **Dual Interface**: Choose between a modern GTK3 GUI or an interactive CLI
-- **GUI Features**:
-  - Drag-and-drop file selection
-  - Real-time password strength indicator
-  - Progress tracking for encryption/decryption operations
-  - Visual feedback and error handling
-- **CLI Features**:
-  - Rich terminal formatting with colors and spinners
-  - Interactive password input with verification
-  - Command-line arguments for automation
-  - Detailed error messages
+pyRanoid needs Python 3.11+. The commands below use [uv](https://github.com/astral-sh/uv); `pipx install` works too.
 
-## Requirements
-- Python 3.11 or higher
-- Dependencies (automatically managed via uv)
-- GTK3 libraries and the `gui` extra, `pyranoid[gui]` (for GUI mode)
-
-## Installation & Usage
+**Command line only:**
 
 ```bash
-# Install dependencies
-make install
-
-# Run GUI
-make run-gui
-
-# Run CLI
-make run-cli
+uv tool install git+https://github.com/omnone/pyRanoid
 ```
 
-For more commands, run `make help`
+**With the app:** first install GTK4, libadwaita and the libraries PyGObject is built against.
+
+```bash
+# Fedora
+sudo dnf install gcc pkgconf-pkg-config python3-devel cairo-gobject-devel gobject-introspection-devel gtk4 libadwaita
+
+# Ubuntu 24.04+ / Debian 13+
+sudo apt install pkg-config python3-dev libcairo2-dev libgirepository-2.0-dev gir1.2-gtk-4.0 gir1.2-adw-1
+```
+
+Then install pyRanoid with the `gui` extra, and optionally add it to your app menu:
+
+```bash
+uv tool install "pyranoid[gui] @ git+https://github.com/omnone/pyRanoid"
+pyranoid install-launcher
+```
+
+## Usage
+
+### App
+
+Run `pyranoid-gui`, or open pyRanoid from your app menu.
+
+1. Choose **Hide** or **Extract** at the top.
+2. Choose or drop a carrier image. pyRanoid shows how much it can hide.
+3. To hide: add or drop the files. A green line confirms they fit.
+4. Enter a password, or switch **Protect with** to **RSA key** and choose a key.
+5. Click **Hide Files** or **Extract Files** and pick where to save. When it is done, **Show in Folder** or **Open Folder** takes you to the result.
+
+### Command line
+
+```bash
+pyranoid capacity photo.png                                      # how much fits
+pyranoid encrypt photo.png notes.txt scan.pdf -o hidden.png -p   # hide, prompts for a password
+pyranoid decrypt hidden.png -d ./extracted -p                    # extract
+
+pyranoid keygen                                                  # RSA mode: make a key pair
+pyranoid encrypt photo.png notes.txt -o hidden.png --public-key public_key.pem
+pyranoid decrypt hidden.png -d ./extracted --private-key private_key.pem
+```
+
+See [CLI.md](CLI.md) for every option.
+
+## Good to know
+
+- **Send the PNG as a file.** Messengers and social networks recompress pictures, and recompression wipes the hidden data. Email, cloud storage and USB sticks are fine.
+- **Hidden, not undetectable.** Statistical tools can tell that an image's pixels were changed. They cannot read the files without the password or key.
+- **Capacity is about 3 bits per pixel.** A 12-megapixel photo holds about 4.3 MB, more if the files compress well.
+- **There is no recovery.** A forgotten password or a lost private key means the files are gone.
+- **Let the CLI prompt for passwords.** Use `-p` on its own: `-p mypassword` ends up in your shell history.
 
 ## Development
 
-### Setting Up Development Environment
-
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/omnone/pyRanoid.git
-   cd pyRanoid
-   ```
-
-2. **Install dependencies**
-   
-   pyRanoid uses [uv](https://github.com/astral-sh/uv) for fast, reliable dependency management:
-   ```bash
-   make install
-   ```
-   
-   This will:
-   - Install all project dependencies
-   - Install development dependencies (pytest, pytest-mock, pytest-cov, ruff)
-   - Install the package in editable mode
-
-### Project Structure
-
-```
-pyRanoid/
-├── src/
-│   ├── pyRanoid/          # Main package
-│   │   ├── __init__.py
-│   │   ├── cli.py         # CLI interface
-│   │   ├── gui.py         # GTK3 GUI interface
-│   │   ├── pyRanoid.ui    # GTK3 GUI layout
-│   │   ├── icon.png       # App icon
-│   │   └── utils.py       # Core encryption/steganography logic
-│   └── tests/
-│       ├── unit/          # Unit tests
-│       └── integration/   # Integration tests
-├── pyproject.toml         # Project configuration and dependencies
-├── Makefile              # Development commands
-└── README.md
-```
-
-### Running Tests
-
-pyRanoid has comprehensive test coverage with both unit and integration tests:
+Install the system packages from "With the app" first: `make install` builds PyGObject.
 
 ```bash
-# Run all tests
-make test
-
-# Run only unit tests
-make test-unit
-
-# Run only integration tests
-make test-integration
-
-# Run tests with coverage report
-make test-cov
-
-# Generate HTML coverage report
-make test-cov-html
+git clone https://github.com/omnone/pyRanoid.git
+cd pyRanoid
+make install     # dependencies, dev tools and the package in editable mode (uv)
+make run-gui     # or: make run-cli
+make test        # unit and integration tests
+make lint        # ruff lint and format checks, as CI runs them
+make format      # fix lint issues and format
+make build       # wheel and sdist in dist/
 ```
 
-The HTML coverage report will be generated in `htmlcov/index.html`.
+Run `make help` for the rest (coverage reports, unit or integration tests only).
 
-### Code Quality
-
-**Linting:**
-```bash
-make lint
+```
+src/pyRanoid/
+├── utils.py       # compression, encryption and hiding in pixels
+├── cli.py         # the pyranoid command
+├── gui.py         # the GTK4 / libadwaita app
+├── pyRanoid.ui    # its layout (GTK Builder)
+└── io.github.omnone.pyRanoid.png   # app icon
+src/tests/         # unit/ and integration/ tests
 ```
 
-**Formatting:**
-```bash
-make format
-```
-
-The project uses [Ruff](https://github.com/astral-sh/ruff) for both linting and formatting, ensuring consistent code style.
-
-### Building Distribution Packages
-
-To build wheel and source distribution packages:
-
-```bash
-make build
-```
-
-Packages will be created in the `dist/` directory.
-
-### Development Workflow
-
-1. **Create a feature branch**
-   ```bash
-   git checkout -b feature/your-feature-name
-   ```
-
-2. **Make your changes**
-   - Write code following the existing style
-   - Add tests for new functionality
-   - Update documentation as needed
-
-3. **Run tests and linting**
-   ```bash
-   make test
-   make lint
-   make format
-   ```
-
-4. **Test both interfaces**
-   ```bash
-   make run-cli    # Test CLI interface
-   make run-gui    # Test GUI interface
-   ```
-
-5. **Commit and push**
-   ```bash
-   git add .
-   git commit -m "Description of changes"
-   git push origin feature/your-feature-name
-   ```
-
-### Debugging
-
-For development and debugging, you can run the application directly:
-
-```bash
-# CLI mode
-uv run pyranoid
-
-# GUI mode
-uv run python -m pyRanoid.gui
-```
-
-### Dependencies
-
-- **Runtime dependencies**: Pillow, cryptography, numpy, rich; pygobject for the GUI (`gui` extra)
-- **Development dependencies**: pytest, pytest-mock, pytest-cov, ruff
-
-All dependencies are managed in `pyproject.toml` and locked in `uv.lock`.
+CI runs `make lint` and `make test` on Python 3.11 and 3.14 for every push and pull request to `master`.
 
 ## Contributing
-Contributions to pyRanoid are welcome! If you encounter any issues or have ideas for enhancements, please feel free to submit a pull request or create an issue in the project's repository.
 
-Please ensure:
-- All tests pass (`make test`)
-- Code is properly formatted (`make format`)
-- Linting passes (`make lint`)
-- New features include appropriate tests
+Issues and pull requests are welcome. Please make sure `make lint` and `make test` pass, and add tests for new behavior.
 
-## ⭐ Support
-If you find pyRanoid useful, please consider giving it a star on GitHub!
+## License
+
+[MIT](LICENSE). If pyRanoid is useful to you, a ⭐ on GitHub is appreciated.

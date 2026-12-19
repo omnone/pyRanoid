@@ -1,6 +1,6 @@
 # CLI Usage
 
-**Commands:** `encrypt`, `decrypt`, `keygen`, `capacity`  
+**Commands:** `encrypt`, `decrypt`, `keygen`, `capacity`, `install-launcher`  
 
 **Run:**
 ```bash
@@ -53,6 +53,14 @@ pyranoid decrypt <image> [options]
 Show how much an image can hide (more if the files compress).  
 ```bash
 pyranoid capacity <image>
+```
+
+---
+
+## 5. App Menu Launcher
+Add the GUI to your desktop's app menu (needs the `gui` extra).  
+```bash
+pyranoid install-launcher
 ```
 
 ---

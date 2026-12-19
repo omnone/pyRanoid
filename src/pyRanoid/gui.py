@@ -24,1292 +24,640 @@
 PyRanoid GUI module.
 
 This module provides the graphical user interface for the PyRanoid steganography
-application. It allows users to encrypt files into images and decrypt files from
-images using a modern GTK3 interface.
+application. It lets users hide files in images and extract them again, using a
+GTK4 and libadwaita interface.
 """
 
+import io
 import logging
 import os
 import sys
 import threading
-from datetime import datetime
-
-from PIL import Image
 
 import gi
+from PIL import Image
+
+from . import APP_ID
 from .utils import (
     decrypt_image,
-)  
+    encrypt_image,
+    format_size,
+    image_capacity,
+    is_private_key_encrypted,
+)
 
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-logging.basicConfig(level=logging.DEBUG)
+PACKAGE_DIR = os.path.dirname(__file__)
+PREVIEW_MAX_SIZE = 440
+RSA_KEY_PROTECTION_INDEX = 1
+WEAK_PASSWORD_MAX_SCORE = 3
+MEDIUM_PASSWORD_MAX_SCORE = 4
+
+logger = logging.getLogger(__name__)
+
 
 class pyRanoid:
     """
-    Main GUI class for the PyRanoid steganography application.
+    Main window of the PyRanoid application.
 
-    This class manages the GTK3 user interface, handles user interactions,
-    and coordinates encryption/decryption operations.
+    Builds the window from pyRanoid.ui and wires its widgets. Hiding and extracting
+    run on a worker thread, so the window stays responsive.
 
-    :ivar base_path: Base directory path of the application.
-    :type base_path: str
-    :ivar builder: GTK Builder for loading UI from XML file.
-    :type builder: Gtk.Builder
-    :ivar window: Main application window.
-    :type window: Gtk.Window
-    :ivar image_path: Path to the selected source image.
+    :ivar image_path: Path to the chosen carrier image.
     :type image_path: str or None
-    :ivar target_path: Path to the file to encrypt.
-    :type target_path: str or None
-    :ivar worker_thread: Background thread for encryption/decryption operations.
-    :type worker_thread: threading.Thread or None
+    :ivar target_rows: Files to hide, mapped to their rows in the list.
+    :type target_rows: dict[str, Adw.ActionRow]
+    :ivar key_path: Path to the chosen RSA key.
+    :type key_path: str or None
+    :ivar is_busy: True while hiding or extracting runs.
+    :type is_busy: bool
+    :ivar image_row_hint: The image row's subtitle when no image is chosen.
+    :type image_row_hint: str
     """
 
-    def __init__(self):
-        self.base_path = os.path.dirname(__file__)
-        ui_path = os.path.join(self.base_path, "pyRanoid.ui")
-
-        self.builder = Gtk.Builder()
+    def __init__(self, app):
+        builder = Gtk.Builder()
         try:
-            self.builder.add_from_file(os.path.abspath(os.path.realpath(ui_path)))
-        except Exception as e:
-            logging.error(f"Failed to load UI file: {e}", exc_info=True)
+            builder.add_from_file(os.path.join(PACKAGE_DIR, "pyRanoid.ui"))
+        except GLib.Error:
+            logger.exception("Failed to load UI file")
             sys.exit(1)
 
-        self.window = self.builder.get_object("window")
-        self.window.connect("destroy", Gtk.main_quit)
+        self.window = builder.get_object("window")
+        self.toast_overlay = builder.get_object("toast_overlay")
+        self.clear_btn = builder.get_object("clear_btn")
+        self.hide_mode_btn = builder.get_object("hide_mode_btn")
+        self.image_group = builder.get_object("image_group")
+        self.image_row = builder.get_object("image_row")
+        self.image_btn = builder.get_object("image_btn")
+        self.image_preview = builder.get_object("image_preview")
+        self.files_group = builder.get_object("files_group")
+        self.add_files_btn = builder.get_object("add_files_btn")
+        self.fit_label = builder.get_object("fit_label")
+        self.protection_row = builder.get_object("protection_row")
+        self.password_row = builder.get_object("password_row")
+        self.password_strength_label = builder.get_object("password_strength_label")
+        self.key_row = builder.get_object("key_row")
+        self.key_btn = builder.get_object("key_btn")
+        self.key_password_row = builder.get_object("key_password_row")
+        self.run_btn = builder.get_object("run_btn")
+        self.spinner = builder.get_object("spinner")
 
-        icon_path = os.path.join(self.base_path, "icon.png")
-        try:
-            if os.path.exists(icon_path):
-                pixbuf = GdkPixbuf.Pixbuf.new_from_file(
-                    os.path.abspath(os.path.realpath(icon_path))
-                )
-                self.window.set_icon(pixbuf)
-        except Exception:
-            logging.error("Exception:", exc_info=True)
-
-        self.export_checkbox = None
-        self.export_opt = 0
         self.image_path = None
-        self.target_paths = []
-        self.rsa_public_key_path = None
-        self.rsa_private_key_path = None
-        self.key_password = None
-        self.use_rsa_mode = False
-        self.target_to_encrypt = None
-        self.worker_thread = None
-        self.output_path = None
-        self.output_dir = None
+        self.target_rows = {}
+        self.key_path = None
+        self.is_busy = False
+        self.image_row_hint = self.image_row.get_subtitle()
 
-        self.op_dropdown = self.builder.get_object("op_dropdown")
-        self.image_op_btn = self.builder.get_object("image_op_btn")
-        self.source_img_path_input = self.builder.get_object("source_img_path_input")
-        self.img_picker_btn = self.builder.get_object("img_picker_btn")
-        self.target_path_label = self.builder.get_object("target_path_label")
-        self.target_path_entry = self.builder.get_object("target_path_entry")
-        self.target_picker_btn = self.builder.get_object("target_picker_btn")
-
-        self.password_label = self.builder.get_object("password_label")
-        self.password_entry = self.builder.get_object("password_entry")
-        self.password_visibility_btn = self.builder.get_object(
-            "password_visibility_btn"
+        self.window.set_application(app)
+        Gtk.IconTheme.get_for_display(self.window.get_display()).add_search_path(
+            PACKAGE_DIR
         )
-        self.password_strength_label = self.builder.get_object(
-            "password_strength_label"
+        self.window.set_icon_name(APP_ID)
+
+        self.clear_btn.connect("clicked", lambda _: self.clear_all_fields())
+        self.hide_mode_btn.connect("toggled", lambda _: self.update_mode())
+        self.image_btn.connect("clicked", lambda _: self.select_image_file())
+        self.add_files_btn.connect("clicked", lambda _: self.select_target_file())
+        self.protection_row.connect("notify::selected", lambda *_: self.update_mode())
+        self.password_row.connect("changed", lambda _: self.on_password_changed())
+        self.password_row.connect(
+            "entry-activated", lambda _: self.on_password_activate()
         )
+        self.key_btn.connect("clicked", lambda _: self.select_rsa_key())
+        self.key_password_row.connect("changed", lambda _: self.update_button_state())
+        self.run_btn.connect("clicked", lambda _: self.op_handler())
 
-        self.mode_toggle_btn = self.builder.get_object("mode_toggle_btn")
+        self.image_group.add_controller(file_drop_target(self.on_image_chosen))
+        self.files_group.add_controller(file_drop_target(self.on_files_chosen))
 
-        self.image_frame = self.builder.get_object("image_frame")
-        self.preview_placeholder = self.builder.get_object("preview_placeholder")
-        self.text_area = self.builder.get_object("text_area")
-        self.text_buffer = self.text_area.get_buffer()
-        self.progress_bar = self.builder.get_object("progress_bar")
-        self.status_bar = self.builder.get_object("status_bar")
+    # --------------------------------------------------------------------------------------------
 
-        self.builder.connect_signals(
-            {
-                "on_op_dropdown_changed": lambda _: self.op_type_changed(),
-                "on_image_op_btn_clicked": lambda _: self.op_handler(),
-                "on_img_picker_btn_clicked": lambda _: self.select_image_file(),
-                "on_target_picker_btn_clicked": lambda _: self.select_target_file(),
-                "on_clear_btn_clicked": lambda _: self.clear_all_fields(),
-                "on_password_entry_changed": self.on_password_changed,
-                "on_password_visibility_btn_toggled": self.on_password_visibility_toggled,
-                "on_password_entry_activate": lambda _: self.on_password_activate(),
-                "on_mode_toggle": self.on_mode_toggle,
-                "gtk_main_quit": Gtk.main_quit,
-            }
+    def is_hiding(self):
+        """True when hiding files, False when extracting them."""
+        return self.hide_mode_btn.get_active()
+
+    # --------------------------------------------------------------------------------------------
+
+    def uses_rsa(self):
+        """True when protecting with an RSA key, False when with a password."""
+        return self.protection_row.get_selected() == RSA_KEY_PROTECTION_INDEX
+
+    # --------------------------------------------------------------------------------------------
+
+    def update_mode(self):
+        """
+        Show the fields that the chosen operation and protection need.
+
+        A chosen key is cleared: hiding takes a public key and extracting a private one.
+        """
+        self.files_group.set_visible(self.is_hiding())
+        self.run_btn.set_label("Hide Files" if self.is_hiding() else "Extract Files")
+        self.password_row.set_visible(not self.uses_rsa())
+        self.password_strength_label.set_visible(self.is_hiding())
+        self.key_row.set_visible(self.uses_rsa())
+        self.key_row.set_title("Public key" if self.is_hiding() else "Private key")
+        self.set_key(None)
+
+    # --------------------------------------------------------------------------------------------
+
+    def on_image_chosen(self, file_paths):
+        """
+        Use a dropped or chosen file as the carrier image.
+
+        :param file_paths: Local paths of the files; only the first is used.
+        :type file_paths: list[str]
+        """
+        if not file_paths:
+            self.show_error_dialog(
+                "No Image Added", "Only images saved on this computer can be used."
+            )
+            return
+
+        self.load_image(file_paths[0])
+
+    # --------------------------------------------------------------------------------------------
+
+    def on_files_chosen(self, file_paths):
+        """
+        Add dropped or chosen files to the files to hide. Folders are skipped.
+
+        :param file_paths: Local paths of the files.
+        :type file_paths: list[str]
+        """
+        valid_files = [path for path in file_paths if os.path.isfile(path)]
+        if not valid_files:
+            self.show_error_dialog(
+                "No Files Added",
+                "Only files saved on this computer can be hidden, not folders.",
+            )
+            return
+
+        self.add_target_files(valid_files)
+
+    # --------------------------------------------------------------------------------------------
+
+    def select_image_file(self):
+        """Open a file dialog to choose the carrier image."""
+        image_filter = Gtk.FileFilter(name="Images")
+        image_filter.add_mime_type("image/*")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(image_filter)
+
+        dialog = Gtk.FileDialog(title="Choose an Image", filters=filters)
+
+        def on_chosen(_dialog, result):
+            chosen_file = finish_file_dialog(dialog.open_finish, result)
+            if chosen_file:
+                self.on_image_chosen(local_paths([chosen_file]))
+
+        dialog.open(self.window, None, on_chosen)
+
+    # --------------------------------------------------------------------------------------------
+
+    def load_image(self, file_path):
+        """
+        Use an image as the carrier: show its name, how much it can hide and a preview.
+
+        :param file_path: Path to the image file.
+        :type file_path: str
+        """
+        try:
+            capacity = image_capacity(file_path)
+            preview = load_preview(file_path)
+        except Exception as e:
+            logger.exception("Failed to load image")
+            self.show_error_dialog("Could Not Open the Image", str(e))
+            return
+
+        self.image_path = file_path
+        self.image_row.set_subtitle(
+            f"{os.path.basename(file_path)} · can hide about {format_size(capacity)}"
         )
-
-        self.password_entry.connect("activate", self.on_password_activate)
-
-        self.status_context_id = self.status_bar.get_context_id("main")
-        self.status_bar.push(self.status_context_id, "Ready - Select an image to begin")
-
-        self.progress_bar.set_fraction(0.0)
-        self.progress_bar.set_no_show_all(True)
-
-        self.image_widget = None
-        self.op_dropdown.set_active(0)
-
-        self.setup_drag_and_drop_for_image(self.source_img_path_input)
-        self.setup_drag_and_drop_for_image(self.image_frame)
-        self.setup_drag_and_drop_for_target(self.target_path_entry)
-
-        self.op_type_changed()
-        self.update_password_strength("")
-
-        self.window.show_all()
-        self.progress_bar.hide()
-
-        self.on_mode_toggle(self.mode_toggle_btn)
-
-    # --------------------------------------------------------------------------------------------
-
-    def setup_drag_and_drop_for_image(self, widget):
-        """
-        Setup drag and drop for image file selection.
-
-        This method configures a widget to accept dragged image files (PNG, JPG, JPEG).
-        When a file is dropped, it validates the file type and loads the image.
-
-        :param widget: The widget to enable drag and drop on.
-        :type widget: Gtk.Widget
-        """
-        widget.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
-        widget.drag_dest_add_uri_targets()
-        widget.connect("drag-data-received", self.on_image_drag_data_received)
-
-    # --------------------------------------------------------------------------------------------
-
-    def setup_drag_and_drop_for_target(self, widget):
-        """
-        Setup drag and drop for target file selection.
-
-        This method configures a widget to accept any dragged file for encryption.
-
-        :param widget: The widget to enable drag and drop on.
-        :type widget: Gtk.Widget
-        """
-        widget.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
-        widget.drag_dest_add_uri_targets()
-        widget.connect("drag-data-received", self.on_target_drag_data_received)
-
-    # --------------------------------------------------------------------------------------------
-
-    def on_image_drag_data_received(self, widget, drag_context, x, y, data, info, time):
-        """
-        Handle drag and drop of image files.
-
-        This callback is triggered when a file is dropped on the source image widget.
-        It validates that the file is an image and loads it.
-
-        :param widget: The widget that received the drop.
-        :type widget: Gtk.Widget
-        :param drag_context: The drag context.
-        :type drag_context: Gdk.DragContext
-        :param x: X coordinate of the drop.
-        :type x: int
-        :param y: Y coordinate of the drop.
-        :type y: int
-        :param data: The selection data.
-        :type data: Gtk.SelectionData
-        :param info: The info that has been registered with the target.
-        :type info: int
-        :param time: The timestamp of the event.
-        :type time: int
-        """
-        uris = data.get_uris()
-        if uris:
-            file_path = uris[0]
-            if file_path.startswith("file://"):
-                file_path = file_path[7:]
-
-            import urllib.parse
-
-            file_path = urllib.parse.unquote(file_path)
-
-            if not os.path.exists(file_path):
-                self.show_error_dialog(
-                    "File Not Found", f"The dropped file does not exist:\n{file_path}"
-                )
-                return
-
-            valid_extensions = (".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG")
-            if not file_path.lower().endswith(valid_extensions):
-                self.show_error_dialog(
-                    "Invalid File Type",
-                    "Please drop a valid image file (PNG, JPG, or JPEG).",
-                )
-                return
-
-            self.image_path = file_path
-            self.source_img_path_input.set_text(file_path)
-
-            try:
-                source_image = Image.open(file_path)
-                max_size = 250
-                width, height = source_image.size
-                aspect_ratio = width / height
-
-                if width > height:
-                    scaled_width = max_size
-                    scaled_height = int(max_size / aspect_ratio)
-                else:
-                    scaled_height = max_size
-                    scaled_width = int(max_size * aspect_ratio)
-
-                source_image = source_image.resize(
-                    (scaled_width, scaled_height), Image.Resampling.LANCZOS
-                )
-
-                import io
-
-                img_byte_arr = io.BytesIO()
-                source_image.save(img_byte_arr, format="PNG")
-                img_data = img_byte_arr.getvalue()
-
-                loader = GdkPixbuf.PixbufLoader()
-                loader.write(img_data)
-                loader.close()
-                pixbuf = loader.get_pixbuf()
-
-                if self.image_widget:
-                    self.image_frame.remove(self.image_widget)
-                if self.preview_placeholder.get_parent():
-                    self.image_frame.remove(self.preview_placeholder)
-
-                self.image_widget = Gtk.Image.new_from_pixbuf(pixbuf)
-                self.image_widget.set_size_request(scaled_width, scaled_height)
-                self.image_frame.pack_start(self.image_widget, False, False, 0)
-                self.image_widget.show()
-
-                file_size = os.path.getsize(file_path)
-                size_mb = file_size / (1024 * 1024)
-                self.status_bar.push(
-                    self.status_context_id,
-                    f"Image loaded: {os.path.basename(file_path)} ({size_mb:.2f} MB)",
-                )
-
-            except Exception as e:
-                logging.error("Exception loading dropped image:", exc_info=True)
-                self.show_error_dialog(
-                    "Image Error", f"Failed to load dropped image:\n{str(e)}"
-                )
-
-            self.update_button_state()
-
-    # --------------------------------------------------------------------------------------------
-
-    def on_target_drag_data_received(
-        self, widget, drag_context, x, y, data, info, time
-    ):
-        """
-        Handle drag and drop of target files to encrypt.
-
-        This callback is triggered when files are dropped on the target file widget.
-        Supports multiple files.
-
-        :param widget: The widget that received the drop.
-        :type widget: Gtk.Widget
-        :param drag_context: The drag context.
-        :type drag_context: Gdk.DragContext
-        :param x: X coordinate of the drop.
-        :type x: int
-        :param y: Y coordinate of the drop.
-        :type y: int
-        :param data: The selection data.
-        :type data: Gtk.SelectionData
-        :param info: The info that has been registered with the target.
-        :type info: int
-        :param time: The timestamp of the event.
-        :type time: int
-        """
-        uris = data.get_uris()
-        if uris:
-            import urllib.parse
-
-            valid_files = []
-            for uri in uris:
-                file_path = uri
-                if file_path.startswith("file://"):
-                    file_path = file_path[7:]
-
-                file_path = urllib.parse.unquote(file_path)
-
-                if os.path.exists(file_path) and os.path.isfile(file_path):
-                    valid_files.append(file_path)
-
-            if not valid_files:
-                self.show_error_dialog(
-                    "No Valid Files", "None of the dropped items are valid files."
-                )
-                return
-
-            self.target_paths = valid_files
-
-            if len(valid_files) == 1:
-                self.target_path_entry.set_text(valid_files[0])
-                file_size = os.path.getsize(valid_files[0])
-                size_mb = file_size / (1024 * 1024)
-                self.status_bar.push(
-                    self.status_context_id,
-                    f"File selected: {os.path.basename(valid_files[0])} ({size_mb:.2f} MB)",
-                )
-            else:
-                file_names = ", ".join([os.path.basename(f) for f in valid_files])
-                self.target_path_entry.set_text(
-                    f"{len(valid_files)} files: {file_names}"
-                )
-                total_size = sum(os.path.getsize(f) for f in valid_files)
-                size_mb = total_size / (1024 * 1024)
-                self.status_bar.push(
-                    self.status_context_id,
-                    f"{len(valid_files)} files selected ({size_mb:.2f} MB total)",
-                )
-
-            self.update_button_state()
-
-    # --------------------------------------------------------------------------------------------
-
-    def on_mode_toggle(self, button):
-        """
-        Handle toggle between password mode and RSA mode.
-
-        :param button: The toggle button widget.
-        :type button: Gtk.CheckButton
-        """
-        self.use_rsa_mode = button.get_active()
-
-        if self.use_rsa_mode:
-            self.password_label.set_text("RSA Key:")
-            self.password_label.set_tooltip_text(
-                "Select an RSA public key (for encryption) or private key (for decryption). "
-                "Click the field to browse for your key file."
-            )
-
-            self.password_entry.set_editable(False)
-            self.password_entry.set_visibility(True)
-            self.password_entry.set_text("")
-            self.password_entry.set_placeholder_text("Click to select RSA key file...")
-            self.password_entry.set_tooltip_text(
-                "Click here to select your RSA key file. For encryption, select your public key. "
-                "For decryption, select your private key."
-            )
-            self.password_visibility_btn.hide()
-            self.password_strength_label.hide()
-
-            if not hasattr(self, "_rsa_click_handler"):
-                self._rsa_click_handler = self.password_entry.connect(
-                    "button-press-event", lambda w, e: self.select_rsa_key()
-                )
-        else:
-            self.password_label.set_text("Password:")
-            self.password_label.set_tooltip_text(
-                "Enter a strong password for encryption/decryption. "
-                "Use a mix of uppercase, lowercase, numbers, and symbols."
-            )
-
-            self.password_entry.set_editable(True)
-            self.password_entry.set_text("")
-            self.password_entry.set_placeholder_text("Enter a strong password...")
-            self.password_entry.set_tooltip_text(
-                "Enter a strong password for encryption/decryption. "
-                "Use a mix of uppercase, lowercase, numbers, and symbols. Press Enter to execute."
-            )
-            self.password_entry.set_visibility(False)
-            self.password_visibility_btn.show()
-            self.password_strength_label.show()
-
-            if hasattr(self, "_rsa_click_handler"):
-                self.password_entry.disconnect(self._rsa_click_handler)
-                delattr(self, "_rsa_click_handler")
-
-        self.rsa_public_key_path = None
-        self.rsa_private_key_path = None
-        self.key_password = None
-
+        self.image_preview.set_paintable(preview)
+        self.image_preview.set_visible(True)
+        self.update_fit_label()
         self.update_button_state()
 
     # --------------------------------------------------------------------------------------------
 
-    def on_password_changed(self, entry):
-        """
-        Update password strength indicator when password changes.
+    def select_target_file(self):
+        """Open a file dialog to add one or more files to hide."""
+        dialog = Gtk.FileDialog(title="Add Files to Hide")
 
-        This callback is triggered whenever the user types in the password field.
-        It updates the strength indicator and button state.
+        def on_chosen(_dialog, result):
+            chosen_files = finish_file_dialog(dialog.open_multiple_finish, result)
+            if chosen_files:
+                self.on_files_chosen(local_paths(chosen_files))
 
-        :param entry: The password entry widget.
-        :type entry: Gtk.Entry
-        """
-        if not self.use_rsa_mode:
-            password = entry.get_text()
-            self.update_password_strength(password)
-            self.update_button_state()
+        dialog.open_multiple(self.window, None, on_chosen)
 
     # --------------------------------------------------------------------------------------------
 
-    def on_password_visibility_toggled(self, button):
+    def add_target_files(self, file_paths):
         """
-        Toggle password visibility between hidden and visible.
+        Add files to hide, skipping ones already in the list.
 
-        :param button: The toggle button for password visibility.
-        :type button: Gtk.ToggleButton
+        :param file_paths: Paths of the files to add.
+        :type file_paths: list[str]
         """
-        self.password_entry.set_visibility(button.get_active())
+        for file_path in file_paths:
+            if file_path in self.target_rows:
+                continue
+            row = self.make_file_row(file_path)
+            self.files_group.add(row)
+            self.target_rows[file_path] = row
+
+        self.update_fit_label()
+        self.update_button_state()
 
     # --------------------------------------------------------------------------------------------
 
-    def on_password_activate(self, entry=None):
+    def make_file_row(self, file_path):
         """
-        Handle Enter key press on password entry.
+        Make the list row of a file to hide, with a button that removes it.
 
-        If the operation button is enabled, this triggers the encryption/decryption
-        operation, allowing users to quickly execute by pressing Enter.
-
-        :param entry: The password entry widget (optional).
-        :type entry: Gtk.Entry or None
+        :param file_path: Path of the file.
+        :type file_path: str
+        :return: The row.
+        :rtype: Adw.ActionRow
         """
-        if self.image_op_btn.get_sensitive():
+        row = Adw.ActionRow(
+            title=os.path.basename(file_path),
+            subtitle=format_size(os.path.getsize(file_path)),
+            use_markup=False,
+        )
+        remove_btn = Gtk.Button(
+            icon_name="user-trash-symbolic",
+            tooltip_text="Remove",
+            valign=Gtk.Align.CENTER,
+        )
+        remove_btn.add_css_class("flat")
+        remove_btn.connect("clicked", lambda _: self.remove_target_file(file_path))
+        row.add_suffix(remove_btn)
+        return row
+
+    # --------------------------------------------------------------------------------------------
+
+    def remove_target_file(self, file_path):
+        """
+        Remove a file from the files to hide.
+
+        :param file_path: Path of the file.
+        :type file_path: str
+        """
+        self.files_group.remove(self.target_rows.pop(file_path))
+        self.update_fit_label()
+        self.update_button_state()
+
+    # --------------------------------------------------------------------------------------------
+
+    def update_fit_label(self):
+        """Tell whether the files to hide fit in the carrier image."""
+        has_image_and_files = bool(self.image_path and self.target_rows)
+        self.fit_label.set_visible(has_image_and_files)
+        if not has_image_and_files:
+            return
+
+        files_size = sum(os.path.getsize(path) for path in self.target_rows)
+        capacity = image_capacity(self.image_path, file_count=len(self.target_rows))
+        if files_size <= capacity:
+            self.fit_label.set_text(
+                f"{format_size(files_size)} of about {format_size(capacity)}: fits"
+            )
+            self.fit_label.set_css_classes(["success"])
+        else:
+            self.fit_label.set_text(
+                f"{format_size(files_size)}, but the image holds about "
+                f"{format_size(capacity)}. It still fits if the files compress well."
+            )
+            self.fit_label.set_css_classes(["warning"])
+
+    # --------------------------------------------------------------------------------------------
+
+    def select_rsa_key(self):
+        """Open a file dialog to choose the public (hide) or private (extract) RSA key."""
+        key_filter = Gtk.FileFilter(name="PEM Keys")
+        key_filter.add_pattern("*.pem")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(key_filter)
+
+        title = "Choose a Public Key" if self.is_hiding() else "Choose a Private Key"
+        dialog = Gtk.FileDialog(title=title, filters=filters)
+
+        def on_chosen(_dialog, result):
+            chosen_file = finish_file_dialog(dialog.open_finish, result)
+            if chosen_file:
+                self.set_key(chosen_file.get_path())
+
+        dialog.open(self.window, None, on_chosen)
+
+    # --------------------------------------------------------------------------------------------
+
+    def set_key(self, key_path):
+        """
+        Use an RSA key, and ask for its password if it is an encrypted private key.
+
+        :param key_path: Path to the key, or None to clear it.
+        :type key_path: str or None
+        """
+        self.key_path = key_path
+        self.key_row.set_subtitle(
+            os.path.basename(key_path) if key_path else "No key chosen"
+        )
+        needs_key_password = bool(
+            key_path and not self.is_hiding() and is_private_key_encrypted(key_path)
+        )
+        self.key_password_row.set_text("")
+        self.key_password_row.set_visible(needs_key_password)
+        self.update_button_state()
+
+    # --------------------------------------------------------------------------------------------
+
+    def on_password_changed(self):
+        """Update the strength indicator and the run button as the password is typed."""
+        self.update_password_strength(self.password_row.get_text())
+        self.update_button_state()
+
+    # --------------------------------------------------------------------------------------------
+
+    def on_password_activate(self):
+        """Run the operation when Enter is pressed in the password field."""
+        if self.run_btn.get_sensitive():
             self.op_handler()
 
     # --------------------------------------------------------------------------------------------
 
     def update_password_strength(self, password):
         """
-        Update the password strength indicator based on password quality.
-
-        Calculates a password strength score and displays it with color coding:
-        - Red: Weak (score <= 2)
-        - Orange: Medium (score <= 4)
-        - Green: Strong (score > 4)
+        Show the password strength as Weak (red), Medium (orange) or Strong (green).
 
         :param password: The password to evaluate.
         :type password: str
         """
-        score = self.password_score(password)
-
-        if len(password) == 0:
+        if not password:
             self.password_strength_label.set_text("")
             return
 
-        if score <= 2:
-            color = "#ff0000"
-            strength = "Weak"
-        elif score <= 4:
-            color = "#ff8800"
-            strength = "Medium"
+        score = self.password_score(password)
+        if score <= WEAK_PASSWORD_MAX_SCORE:
+            strength, css_class = "Weak", "error"
+        elif score <= MEDIUM_PASSWORD_MAX_SCORE:
+            strength, css_class = "Medium", "warning"
         else:
-            color = "#00ff00"
-            strength = "Strong"
+            strength, css_class = "Strong", "success"
 
-        self.password_strength_label.set_markup(
-            f"<span color='{color}' weight='bold'>{strength}</span>"
-        )
-
-    # --------------------------------------------------------------------------------------------
-
-    def select_rsa_key(self):
-        """
-        Open a file chooser dialog to select RSA key file.
-
-        This method allows users to browse and select an RSA public key (for encryption)
-        or private key (for decryption) file.
-        """
-        selected_op = self.op_dropdown.get_active_text()
-
-        if selected_op == "Encrypt":
-            title = "Select RSA Public Key"
-            filter_name = "PEM Files (*.pem)"
-        else:
-            title = "Select RSA Private Key"
-            filter_name = "PEM Files (*.pem)"
-
-        dialog = Gtk.FileChooserDialog(
-            title=title,
-            parent=self.window,
-            action=Gtk.FileChooserAction.OPEN,
-        )
-        dialog.add_buttons(
-            "_Cancel", Gtk.ResponseType.CANCEL, "_Open", Gtk.ResponseType.OK
-        )
-
-        filter_keys = Gtk.FileFilter()
-        filter_keys.set_name(filter_name)
-        filter_keys.add_pattern("*.pem")
-        dialog.add_filter(filter_keys)
-
-        filter_all = Gtk.FileFilter()
-        filter_all.set_name("All Files")
-        filter_all.add_pattern("*")
-        dialog.add_filter(filter_all)
-
-        response = dialog.run()
-        if response == Gtk.ResponseType.OK:
-            key_path = dialog.get_filename()
-
-            if selected_op == "Encrypt":
-                self.rsa_public_key_path = key_path
-                self.password_entry.set_text(key_path)
-                self.status_bar.push(
-                    self.status_context_id,
-                    f"Public key selected: {os.path.basename(key_path)}",
-                )
-            else:
-                self.rsa_private_key_path = key_path
-                self.password_entry.set_text(key_path)
-
-                password_dialog = Gtk.MessageDialog(
-                    parent=self.window,
-                    flags=Gtk.DialogFlags.MODAL,
-                    type=Gtk.MessageType.QUESTION,
-                    buttons=Gtk.ButtonsType.YES_NO,
-                    message_format="Is your private key encrypted with a password?",
-                )
-                password_response = password_dialog.run()
-                password_dialog.destroy()
-
-                if password_response == Gtk.ResponseType.YES:
-                    pwd_dialog = Gtk.Dialog(
-                        title="Enter Private Key Password",
-                        parent=self.window,
-                        flags=Gtk.DialogFlags.MODAL,
-                    )
-                    pwd_dialog.add_buttons(
-                        Gtk.STOCK_CANCEL,
-                        Gtk.ResponseType.CANCEL,
-                        Gtk.STOCK_OK,
-                        Gtk.ResponseType.OK,
-                    )
-
-                    content_area = pwd_dialog.get_content_area()
-                    content_area.set_spacing(10)
-                    content_area.set_margin_start(10)
-                    content_area.set_margin_end(10)
-                    content_area.set_margin_top(10)
-                    content_area.set_margin_bottom(10)
-
-                    label = Gtk.Label(label="Enter password for private key:")
-                    content_area.pack_start(label, False, False, 0)
-
-                    pwd_entry = Gtk.Entry()
-                    pwd_entry.set_visibility(False)
-                    pwd_entry.set_invisible_char("*")
-                    content_area.pack_start(pwd_entry, False, False, 0)
-
-                    pwd_dialog.show_all()
-                    pwd_response = pwd_dialog.run()
-
-                    if pwd_response == Gtk.ResponseType.OK:
-                        self.key_password = pwd_entry.get_text()
-
-                    pwd_dialog.destroy()
-
-                self.status_bar.push(
-                    self.status_context_id,
-                    f"Private key selected: {os.path.basename(key_path)}",
-                )
-
-            self.update_button_state()
-
-        dialog.destroy()
-
-    # --------------------------------------------------------------------------------------------
-
-    def show_error_dialog(self, title, message):
-        """
-        Display an error dialog to the user.
-
-        :param title: The dialog title.
-        :type title: str
-        :param message: The error message to display.
-        :type message: str
-        """
-        dialog = Gtk.MessageDialog(
-            parent=self.window,
-            flags=Gtk.DialogFlags.MODAL,
-            type=Gtk.MessageType.ERROR,
-            buttons=Gtk.ButtonsType.OK,
-            message_format=title,
-        )
-        dialog.format_secondary_text(message)
-        dialog.run()
-        dialog.destroy()
-
-    # --------------------------------------------------------------------------------------------
-
-    def show_info_dialog(self, title, message):
-        """
-        Display an information dialog to the user.
-
-        :param title: The dialog title.
-        :type title: str
-        :param message: The information message to display.
-        :type message: str
-        """
-        dialog = Gtk.MessageDialog(
-            parent=self.window,
-            flags=Gtk.DialogFlags.MODAL,
-            type=Gtk.MessageType.INFO,
-            buttons=Gtk.ButtonsType.OK,
-            message_format=title,
-        )
-        dialog.format_secondary_text(message)
-        dialog.run()
-        dialog.destroy()
-
-    # --------------------------------------------------------------------------------------------
-
-    def clear_all_fields(self):
-        """
-        Clear all input fields and reset the form to its initial state.
-
-        This method:
-        - Shows a confirmation dialog before clearing
-        - Clears all file paths and text entries
-        - Removes the image preview
-        - Clears the log text area
-        - Resets the operation dropdown to "Encrypt"
-        - Updates the button state
-        """
-        dialog = Gtk.MessageDialog(
-            parent=self.window,
-            flags=Gtk.DialogFlags.MODAL,
-            type=Gtk.MessageType.QUESTION,
-            buttons=Gtk.ButtonsType.YES_NO,
-            message_format="Clear All Fields?",
-        )
-        dialog.format_secondary_text(
-            "This will clear all input fields, the password, and the log.\n\n"
-            "Are you sure you want to continue?"
-        )
-        response = dialog.run()
-        dialog.destroy()
-
-        if response != Gtk.ResponseType.YES:
-            return
-
-        self.image_path = None
-        self.target_paths = []
-        self.rsa_public_key_path = None
-        self.rsa_private_key_path = None
-        self.key_password = None
-        self.source_img_path_input.set_text("")
-        self.target_path_entry.set_text("")
-
-        self.password_entry.set_text("")
-
-        self.text_buffer.set_text("")
-
-        if self.image_widget:
-            self.image_frame.remove(self.image_widget)
-            self.image_widget = None
-
-        if not self.preview_placeholder.get_parent():
-            self.image_frame.pack_start(self.preview_placeholder, True, True, 0)
-            self.preview_placeholder.show()
-
-        self.op_dropdown.set_active(0)
-
-        self.update_button_state()
-
-        self.status_bar.push(self.status_context_id, "Ready - Select an image to begin")
-
-        logging.debug("All fields cleared")
-
-    # --------------------------------------------------------------------------------------------
-
-    def op_handler(self):
-        """
-        Perform encryption or decryption operations on the selected image.
-
-        This method validates all inputs, displays appropriate warnings for weak
-        passwords, and starts a background thread to perform the operation without
-        freezing the GUI.
-
-        The operation performed depends on the selected dropdown value:
-        - Encrypt: Hides a file inside an image
-        - Decrypt: Extracts a hidden file from an image
-        """
-        self.text_buffer.set_text("")
-
-        image_path = self.source_img_path_input.get_text().strip()
-        if not image_path:
-            self.show_error_dialog(
-                "Missing Image", "Please select a source image file."
-            )
-            return
-
-        if not os.path.exists(image_path):
-            self.show_error_dialog(
-                "Invalid Image",
-                f"The specified image file does not exist:\n{image_path}",
-            )
-            return
-
-        selected_op = self.op_dropdown.get_active_text()
-        logging.debug(f"Operation handler called with operation: {selected_op}")
-
-        if self.use_rsa_mode:
-            if selected_op == "Encrypt":
-                if not self.rsa_public_key_path:
-                    self.show_error_dialog(
-                        "Missing RSA Key", "Please select an RSA public key."
-                    )
-                    return
-                if not os.path.exists(self.rsa_public_key_path):
-                    self.show_error_dialog(
-                        "Invalid RSA Key",
-                        f"The specified RSA public key does not exist:\n{self.rsa_public_key_path}",
-                    )
-                    return
-            else:
-                if not self.rsa_private_key_path:
-                    self.show_error_dialog(
-                        "Missing RSA Key", "Please select an RSA private key."
-                    )
-                    return
-                if not os.path.exists(self.rsa_private_key_path):
-                    self.show_error_dialog(
-                        "Invalid RSA Key",
-                        f"The specified RSA private key does not exist:\n{self.rsa_private_key_path}",
-                    )
-                    return
-        else:
-            password = self.password_entry.get_text().strip()
-            if not password:
-                self.show_error_dialog("Missing Password", "Please enter a password.")
-                return
-
-            if selected_op == "Encrypt":
-                password_score = self.password_score(password)
-                if password_score <= 3:
-                    dialog = Gtk.MessageDialog(
-                        parent=self.window,
-                        flags=Gtk.DialogFlags.MODAL,
-                        type=Gtk.MessageType.WARNING,
-                        buttons=Gtk.ButtonsType.OK_CANCEL,
-                        message_format="Weak Password Detected",
-                    )
-                    dialog.format_secondary_text(
-                        "Your password is weak. It is recommended to use a stronger password.\n\nDo you want to continue anyway?"
-                    )
-                    response = dialog.run()
-                    dialog.destroy()
-                    if response != Gtk.ResponseType.OK:
-                        return
-
-        if selected_op == "Encrypt":
-            self.target_to_encrypt = self.target_paths
-            if not self.target_to_encrypt:
-                self.show_error_dialog(
-                    "Missing File", "Please select at least one file to encrypt."
-                )
-                return
-
-            invalid_files = [f for f in self.target_to_encrypt if not os.path.exists(f)]
-            if invalid_files:
-                self.show_error_dialog(
-                    "Invalid Files",
-                    "The following files do not exist:\n" + "\n".join(invalid_files),
-                )
-                return
-
-            output_dialog = Gtk.FileChooserDialog(
-                title="Save Encrypted Image As",
-                parent=self.window,
-                action=Gtk.FileChooserAction.SAVE,
-            )
-            output_dialog.add_buttons(
-                Gtk.STOCK_CANCEL,
-                Gtk.ResponseType.CANCEL,
-                Gtk.STOCK_SAVE,
-                Gtk.ResponseType.OK,
-            )
-            output_dialog.set_current_name("output.png")
-
-            png_filter = Gtk.FileFilter()
-            png_filter.set_name("PNG Images")
-            png_filter.add_pattern("*.png")
-            output_dialog.add_filter(png_filter)
-
-            response = output_dialog.run()
-            if response == Gtk.ResponseType.OK:
-                self.output_path = output_dialog.get_filename()
-                if not self.output_path.endswith(".png"):
-                    self.output_path += ".png"
-            output_dialog.destroy()
-
-            if response != Gtk.ResponseType.OK:
-                return
-
-            if len(self.target_to_encrypt) == 1:
-                file_desc = os.path.basename(self.target_to_encrypt[0])
-            else:
-                file_desc = f"{len(self.target_to_encrypt)} files"
-
-            self.status_bar.push(
-                self.status_context_id,
-                f"Hiding {file_desc} to {self.output_path}...",
-            )
-            self.write_to_logs_area(
-                self, f"[*] Hiding {file_desc} to {self.output_path}..."
-            )
-            self.worker_thread = threading.Thread(
-                target=self.encrypt_image,
-                args=(image_path, self.target_to_encrypt),
-            )
-
-        else:
-            output_dialog = Gtk.FileChooserDialog(
-                title="Select Output Directory for Extracted Files",
-                parent=self.window,
-                action=Gtk.FileChooserAction.SELECT_FOLDER,
-            )
-            output_dialog.add_buttons(
-                Gtk.STOCK_CANCEL,
-                Gtk.ResponseType.CANCEL,
-                Gtk.STOCK_OPEN,
-                Gtk.ResponseType.OK,
-            )
-            output_dialog.set_current_folder(os.getcwd())
-
-            response = output_dialog.run()
-            if response == Gtk.ResponseType.OK:
-                self.output_dir = output_dialog.get_filename()
-            output_dialog.destroy()
-
-            if response != Gtk.ResponseType.OK:
-                return
-
-            self.status_bar.push(
-                self.status_context_id,
-                f"Extracting files from {os.path.basename(image_path)}...",
-            )
-            self.write_to_logs_area(self, f"[*] Extracting files from {image_path}...")
-            self.worker_thread = threading.Thread(
-                target=self.decrypt_image,
-                args=(image_path,),
-            )
-
-        self.image_op_btn.set_sensitive(False)
-        self.progress_bar.show()
-        self.progress_bar.set_text("Processing...")
-        self.progress_bar.pulse()
-
-        self.worker_thread.daemon = True
-        self.worker_thread.start()
-        GLib.timeout_add(100, self.progress_handler)
-
-    # --------------------------------------------------------------------------------------------
-
-    def encrypt_image(self, image_path, target_paths):
-        """
-        Encrypt one or more files into an image using steganography (LSB method).
-
-        This function takes one or more target files, encrypts them using AES-256-GCM,
-        and hides them within the pixels of an image using the Least Significant
-        Bit (LSB) steganography technique.
-
-        :param image_path: Path to the source image file (PNG, JPG, JPEG).
-        :type image_path: str
-        :param target_paths: List of paths to files to encrypt and hide.
-        :type target_paths: list[str]
-        :return: True if successful (CLI mode only), None otherwise.
-        :rtype: bool or None
-        :raises Exception: If encryption fails or image is too small for the files.
-        """
-
-        try:
-            from .utils import encrypt_image
-
-            if self.use_rsa_mode:
-                encrypt_image(
-                    image_path,
-                    target_paths,
-                    self.output_path,
-                    rsa_public_key_path=self.rsa_public_key_path,
-                )
-            else:
-                password = self.password_entry.get_text().strip("\n")
-                encrypt_image(
-                    image_path, target_paths, self.output_path, password=password
-                )
-
-            if len(target_paths) == 1:
-                file_desc = target_paths[0]
-            else:
-                file_desc = f"{len(target_paths)} files"
-
-            self.write_to_logs_area(
-                self,
-                f"[+] Successfully hidden {file_desc} in {image_path} as {self.output_path}",
-            )
-
-        except Exception as e:
-            if len(target_paths) == 1:
-                file_desc = target_paths[0]
-            else:
-                file_desc = f"{len(target_paths)} files"
-
-            self.write_to_logs_area(
-                self, f"[-] Failed to hide {file_desc} in {image_path}: {e}"
-            )
-            self.status_bar.push(self.status_context_id, f"Encryption failed: {str(e)}")
-        else:
-            self.write_to_logs_area(self, f"[+] Final image ready: {self.output_path}")
-            self.status_bar.push(
-                self.status_context_id,
-                f"Encryption complete! Output: {self.output_path}",
-            )
-        finally:
-            self.image_op_btn.set_sensitive(True)
-
-    # --------------------------------------------------------------------------------------------
-
-    def decrypt_image(self, image_path):
-        temp_encr_path = None
-        temp_tar_path = None
-
-        self.image_op_btn.set_sensitive(False)
-
-        try:
-            output_dir = self.output_dir
-
-            if self.use_rsa_mode:
-                extracted_files = decrypt_image(
-                    image_path,
-                    output_dir=output_dir,
-                    rsa_private_key_path=self.rsa_private_key_path,
-                    key_password=self.key_password,
-                )
-            else:
-                password = self.password_entry.get_text().strip("\n")
-                extracted_files = decrypt_image(
-                    image_path, output_dir=output_dir, password=password
-                )
-        except Exception as e:
-            self.write_to_logs_area(
-                self, f"[-] Failed to extract files from {image_path}: {e}"
-            )
-            self.status_bar.push(self.status_context_id, f"Extraction failed: {str(e)}")
-        else:
-            output_abs_path = os.path.abspath(output_dir)
-            self.write_to_logs_area(
-                self,
-                f"[+] Successfully extracted {', '.join(extracted_files)} from {image_path} to {output_abs_path}",
-            )
-            self.status_bar.push(
-                self.status_context_id,
-                f"Decryption complete! Files extracted to: {output_abs_path}",
-            )
-        finally:
-            if temp_tar_path and os.path.exists(temp_tar_path):
-                os.remove(temp_tar_path)
-
-            if temp_encr_path and os.path.exists(temp_encr_path):
-                os.remove(temp_encr_path)
-
-            self.image_op_btn.set_sensitive(True)
-
-    # --------------------------------------------------------------------------------------------
-
-    def progress_handler(self):
-        """
-        Handle progress bar updates during background operations.
-
-        This method is called periodically to update the progress bar animation
-        while encryption/decryption is in progress. It returns True to continue
-        updates or False when the operation completes.
-
-        :return: True if operation is still running, False if completed.
-        :rtype: bool
-        """
-        if self.worker_thread and self.worker_thread.is_alive():
-            self.progress_bar.pulse()
-            return True
-        else:
-            self.progress_bar.hide()
-            self.progress_bar.set_fraction(0.0)
-            self.image_op_btn.set_sensitive(True)
-            self.status_bar.push(self.status_context_id, "Ready")
-            return False
-
-    # --------------------------------------------------------------------------------------------
-
-    def op_type_changed(self):
-        """
-        Handle changes to the operation type dropdown.
-
-        This method is called when the user switches between Encrypt and Decrypt
-        modes. It shows/hides the appropriate UI elements and updates the button
-        label and state.
-        """
-        selected_op = self.op_dropdown.get_active_text()
-        logging.debug(f"op_type_changed called: selected_op={selected_op}")
-
-        if selected_op is None:
-            selected_op = "Encrypt"
-            self.op_dropdown.set_active(0)
-            logging.debug("No operation selected, defaulting to Encrypt")
-
-        self.rsa_public_key_path = None
-        self.rsa_private_key_path = None
-        self.key_password = None
-        self.password_entry.set_text("")
-
-        if selected_op == "Encrypt":
-            if self.export_checkbox:
-                self.export_checkbox.hide()
-            self.target_path_label.show()
-            self.target_path_entry.show()
-            self.target_picker_btn.show()
-        else:
-            self.target_path_label.hide()
-            self.target_path_entry.hide()
-            self.target_picker_btn.hide()
-
-        self.image_op_btn.set_label(selected_op)
-        logging.debug(f"Button label set to: {selected_op}")
-        self.update_button_state()
-
-    # --------------------------------------------------------------------------------------------
-
-    @staticmethod
-    def write_to_logs_area(self, msg):
-        """
-        Handle logging messages to the GUI text area or console.
-
-        Thread-safe logging function that updates the GUI text buffer and
-        automatically scrolls to the end.
-
-        :param msg: Message to log.
-        :type msg: str
-        """
-        msg = f"\n[{datetime.now()}] {msg}"
-        if GLib:
-
-            def update_text():
-                end_iter = self.text_buffer.get_end_iter()
-                self.text_buffer.insert(end_iter, msg)
-                end_iter = self.text_buffer.get_end_iter()
-                self.text_area.scroll_to_iter(end_iter, 0.0, False, 0.0, 1.0)
-
-            GLib.idle_add(update_text)
-        else:
-            end_iter = self.text_buffer.get_end_iter()
-            self.text_buffer.insert(end_iter, msg)
-            end_iter = self.text_buffer.get_end_iter()
-            self.text_area.scroll_to_iter(end_iter, 0.0, False, 0.0, 1.0)
+        self.password_strength_label.set_text(strength)
+        self.password_strength_label.set_css_classes([css_class])
 
     # --------------------------------------------------------------------------------------------
 
     def update_button_state(self):
-        """
-        Update the state of the operation button based on current inputs.
-
-        The button is enabled only when all required fields are filled:
-        - Password mode: image, password, and target file(s) (for encrypt) must be provided
-        - RSA mode: image, RSA key, and target file(s) (for encrypt) must be provided
-
-        This method is called whenever any input field changes.
-        """
-        has_image = bool(self.image_path and os.path.exists(self.image_path))
-
-        selected_op = self.op_dropdown.get_active_text()
-
-        if self.use_rsa_mode:
-            if selected_op == "Encrypt":
-                has_auth = bool(
-                    self.rsa_public_key_path
-                    and os.path.exists(self.rsa_public_key_path)
-                )
-                has_input = bool(
-                    self.target_paths
-                    and all(os.path.exists(f) for f in self.target_paths)
-                )
-            else:
-                has_auth = bool(
-                    self.rsa_private_key_path
-                    and os.path.exists(self.rsa_private_key_path)
-                )
-                has_input = True
+        """Enable the run button only when everything the operation needs is set."""
+        if self.uses_rsa():
+            has_key_password = not self.key_password_row.get_visible() or bool(
+                self.key_password_row.get_text()
+            )
+            has_secret = bool(self.key_path) and has_key_password
         else:
-            has_auth = bool(self.password_entry.get_text().strip())
-            if selected_op == "Encrypt":
-                has_input = bool(
-                    self.target_paths
-                    and all(os.path.exists(f) for f in self.target_paths)
-                )
-            else:
-                has_input = True
+            has_secret = bool(self.password_row.get_text().strip())
+        has_files = bool(self.target_rows) or not self.is_hiding()
 
-        should_enable = has_image and has_auth and has_input
-        logging.debug(
-            f"update_button_state: operation={selected_op}, mode={'RSA' if self.use_rsa_mode else 'Password'}, has_image={has_image}, has_auth={has_auth}, has_input={has_input}, should_enable={should_enable}"
+        self.run_btn.set_sensitive(
+            bool(self.image_path) and has_files and has_secret and not self.is_busy
         )
-        self.image_op_btn.set_sensitive(should_enable)
 
     # --------------------------------------------------------------------------------------------
 
-    def select_image_file(self):
-        """
-        Open a file chooser dialog to select an image file.
+    def clear_all_fields(self):
+        """Reset the window: no image, no files, no password and no key."""
+        self.image_path = None
+        self.image_row.set_subtitle(self.image_row_hint)
+        self.image_preview.set_visible(False)
 
-        This method allows users to browse and select a PNG, JPG, or JPEG image
-        file. Once selected, it displays a preview of the image and updates the
-        button state.
+        for row in self.target_rows.values():
+            self.files_group.remove(row)
+        self.target_rows = {}
 
-        Supported formats: PNG, JPG, JPEG
-        """
-        dialog = Gtk.FileChooserDialog(
-            title="Select Source Image",
-            parent=self.window,
-            action=Gtk.FileChooserAction.OPEN,
+        self.password_row.set_text("")
+        self.update_fit_label()
+        self.set_key(None)
+
+    # --------------------------------------------------------------------------------------------
+
+    def op_handler(self):
+        """Hide the files or extract them, after asking where to save the result."""
+        if not self.is_hiding():
+            self.choose_output_folder()
+            return
+
+        password = self.password_row.get_text()
+        is_weak = self.password_score(password) <= WEAK_PASSWORD_MAX_SCORE
+        if self.uses_rsa() or not is_weak:
+            self.choose_output_image()
+            return
+
+        dialog = Adw.AlertDialog(
+            heading="Weak Password",
+            body="A stronger password protects the hidden files better. "
+            "Use this one anyway?",
         )
-        dialog.add_buttons(
-            "_Cancel", Gtk.ResponseType.CANCEL, "_Open", Gtk.ResponseType.OK
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("continue", "Use Anyway")
+        dialog.set_response_appearance("continue", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_response(_dialog, response):
+            if response == "continue":
+                self.choose_output_image()
+
+        dialog.connect("response", on_response)
+        dialog.present(self.window)
+
+    # --------------------------------------------------------------------------------------------
+
+    def choose_output_image(self):
+        """Ask where to save the image with the hidden files, then hide them."""
+        image_name = os.path.splitext(os.path.basename(self.image_path))[0]
+        dialog = Gtk.FileDialog(
+            title="Save Image As", initial_name=f"{image_name}-hidden.png"
         )
 
-        filter_images = Gtk.FileFilter()
-        filter_images.set_name("Image Files (PNG, JPG, JPEG)")
-        filter_images.add_mime_type("image/png")
-        filter_images.add_mime_type("image/jpeg")
-        filter_images.add_mime_type("image/jpg")
-        filter_images.add_pattern("*.png")
-        filter_images.add_pattern("*.jpg")
-        filter_images.add_pattern("*.jpeg")
-        dialog.add_filter(filter_images)
+        def on_chosen(_dialog, result):
+            chosen_file = finish_file_dialog(dialog.save_finish, result)
+            if not chosen_file:
+                return
+            self.start_hide(chosen_file.get_path())
 
-        filter_all = Gtk.FileFilter()
-        filter_all.set_name("All Files")
-        filter_all.add_pattern("*")
-        dialog.add_filter(filter_all)
+        dialog.save(self.window, None, on_chosen)
 
-        response = dialog.run()
-        if response == Gtk.ResponseType.OK:
-            self.image_path = dialog.get_filename()
-            self.source_img_path_input.set_text(self.image_path)
+    # --------------------------------------------------------------------------------------------
 
+    def choose_output_folder(self):
+        """Ask which folder to extract into, then extract the hidden files."""
+        dialog = Gtk.FileDialog(title="Extract Files To")
+
+        def on_chosen(_dialog, result):
+            chosen_folder = finish_file_dialog(dialog.select_folder_finish, result)
+            if chosen_folder:
+                self.start_extract(chosen_folder.get_path())
+
+        dialog.select_folder(self.window, None, on_chosen)
+
+    # --------------------------------------------------------------------------------------------
+
+    def start_hide(self, output_path):
+        """
+        Hide the chosen files in the chosen image, on a worker thread.
+
+        :param output_path: Path of the image to write.
+        :type output_path: str
+        """
+        image_path = self.image_path
+        target_paths = list(self.target_rows)
+        password = None if self.uses_rsa() else self.password_row.get_text()
+        key_path = self.key_path if self.uses_rsa() else None
+
+        def hide():
+            encrypt_image(
+                image_path,
+                target_paths,
+                output_path,
+                password=password,
+                rsa_public_key_path=key_path,
+            )
+
+        def on_done(_result, error):
+            if error:
+                self.show_error_dialog("Could Not Hide the Files", str(error))
+                return
+            self.show_toast(
+                f"Files hidden in {os.path.basename(output_path)}",
+                "Show in Folder",
+                lambda: launcher_for(output_path).open_containing_folder(
+                    self.window, None, None
+                ),
+            )
+
+        self.run_in_background(hide, on_done)
+
+    # --------------------------------------------------------------------------------------------
+
+    def start_extract(self, output_dir):
+        """
+        Extract the hidden files from the chosen image, on a worker thread.
+
+        :param output_dir: Folder to extract the files into.
+        :type output_dir: str
+        """
+        image_path = self.image_path
+        password = None if self.uses_rsa() else self.password_row.get_text()
+        key_path = self.key_path if self.uses_rsa() else None
+        key_password = self.key_password_row.get_text() or None
+
+        def extract():
+            return decrypt_image(
+                image_path,
+                output_dir,
+                password=password,
+                rsa_private_key_path=key_path,
+                key_password=key_password,
+            )
+
+        def on_done(extracted_files, error):
+            if error:
+                self.show_error_dialog("Could Not Extract the Files", str(error))
+                return
+            self.show_toast(
+                f"Extracted {', '.join(extracted_files)}",
+                "Open Folder",
+                lambda: launcher_for(output_dir).launch(self.window, None, None),
+            )
+
+        self.run_in_background(extract, on_done)
+
+    # --------------------------------------------------------------------------------------------
+
+    def run_in_background(self, task, on_done):
+        """
+        Run task() on a worker thread, then on_done(result, error) on the GTK main loop.
+
+        :param task: The work to do; must not touch any widget.
+        :type task: callable
+        :param on_done: Called with the task's result and None, or None and the exception.
+        :type on_done: callable
+        """
+        self.set_busy(True)
+
+        def finish(result, error):
+            self.set_busy(False)
+            on_done(result, error)
+
+        def worker():
             try:
-                source_image = Image.open(self.image_path)
-                max_size = 250
-                width, height = source_image.size
-                aspect_ratio = width / height
-
-                if width > height:
-                    scaled_width = max_size
-                    scaled_height = int(max_size / aspect_ratio)
-                else:
-                    scaled_height = max_size
-                    scaled_width = int(max_size * aspect_ratio)
-
-                source_image = source_image.resize(
-                    (scaled_width, scaled_height), Image.Resampling.LANCZOS
-                )
-
-                import io
-
-                img_byte_arr = io.BytesIO()
-                source_image.save(img_byte_arr, format="PNG")
-                img_data = img_byte_arr.getvalue()
-
-                loader = GdkPixbuf.PixbufLoader()
-                loader.write(img_data)
-                loader.close()
-                pixbuf = loader.get_pixbuf()
-
-                if self.image_widget:
-                    self.image_frame.remove(self.image_widget)
-                if self.preview_placeholder.get_parent():
-                    self.image_frame.remove(self.preview_placeholder)
-
-                self.image_widget = Gtk.Image.new_from_pixbuf(pixbuf)
-                self.image_widget.set_size_request(scaled_width, scaled_height)
-                self.image_frame.pack_start(self.image_widget, False, False, 0)
-                self.image_widget.show()
-
-                file_size = os.path.getsize(self.image_path)
-                size_mb = file_size / (1024 * 1024)
-                self.status_bar.push(
-                    self.status_context_id,
-                    f"Image loaded: {os.path.basename(self.image_path)} ({size_mb:.2f} MB)",
-                )
-
+                result = task()
             except Exception as e:
-                logging.error("Exception:", exc_info=True)
-                self.show_error_dialog(
-                    "Image Error", f"Failed to load image:\n{str(e)}"
-                )
-
-            self.update_button_state()
-
-        dialog.destroy()
-
-    # --------------------------------------------------------------------------------------------
-
-    def select_target_file(self):
-        """
-        Open a file chooser dialog to select files to encrypt.
-
-        This method allows users to browse and select one or more files to hide
-        inside the image. Supports multiple file selection.
-        """
-        dialog = Gtk.FileChooserDialog(
-            title="Select File(s) to Encrypt",
-            parent=self.window,
-            action=Gtk.FileChooserAction.OPEN,
-        )
-        dialog.add_buttons(
-            "_Cancel", Gtk.ResponseType.CANCEL, "_Open", Gtk.ResponseType.OK
-        )
-
-        dialog.set_select_multiple(True)
-
-        filter_all = Gtk.FileFilter()
-        filter_all.set_name("All Files")
-        filter_all.add_pattern("*")
-        dialog.add_filter(filter_all)
-
-        response = dialog.run()
-        if response == Gtk.ResponseType.OK:
-            selected_files = dialog.get_filenames()
-            self.target_paths = selected_files
-
-            if len(selected_files) == 1:
-                self.target_path_entry.set_text(selected_files[0])
-                file_size = os.path.getsize(selected_files[0])
-                size_mb = file_size / (1024 * 1024)
-                self.status_bar.push(
-                    self.status_context_id,
-                    f"File selected: {os.path.basename(selected_files[0])} ({size_mb:.2f} MB)",
-                )
+                logger.exception("Background task failed")
+                GLib.idle_add(finish, None, e)
             else:
-                file_names = ", ".join([os.path.basename(f) for f in selected_files])
-                self.target_path_entry.set_text(
-                    f"{len(selected_files)} files: {file_names}"
-                )
-                total_size = sum(os.path.getsize(f) for f in selected_files)
-                size_mb = total_size / (1024 * 1024)
-                self.status_bar.push(
-                    self.status_context_id,
-                    f"{len(selected_files)} files selected ({size_mb:.2f} MB total)",
-                )
+                GLib.idle_add(finish, result, None)
 
-            self.update_button_state()
-
-        dialog.destroy()
+        threading.Thread(target=worker, daemon=True).start()
 
     # --------------------------------------------------------------------------------------------
 
-    def password_score(self, password):
+    def set_busy(self, is_busy):
+        """
+        Show a spinner and block a second run while hiding or extracting.
+
+        :param is_busy: True while the worker runs.
+        :type is_busy: bool
+        """
+        self.is_busy = is_busy
+        self.spinner.set_visible(is_busy)
+        self.spinner.set_spinning(is_busy)
+        self.update_button_state()
+
+    # --------------------------------------------------------------------------------------------
+
+    def show_toast(self, title, button_label, on_button_clicked):
+        """
+        Show a short message at the bottom of the window, with one action button.
+
+        :param title: The message.
+        :type title: str
+        :param button_label: Label of the action button.
+        :type button_label: str
+        :param on_button_clicked: Called when the button is clicked.
+        :type on_button_clicked: callable
+        """
+        toast = Adw.Toast(
+            title=title, button_label=button_label, use_markup=False, timeout=10
+        )
+        toast.connect("button-clicked", lambda _: on_button_clicked())
+        self.toast_overlay.add_toast(toast)
+
+    # --------------------------------------------------------------------------------------------
+
+    def show_error_dialog(self, heading, body):
+        """
+        Show an error to the user.
+
+        :param heading: Short summary of what failed.
+        :type heading: str
+        :param body: Details, usually the exception message.
+        :type body: str
+        """
+        dialog = Adw.AlertDialog(heading=heading, body=body)
+        dialog.add_response("ok", "OK")
+        dialog.present(self.window)
+
+    # --------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def password_score(password):
         """
         Calculate a password strength score.
 
@@ -1346,13 +694,118 @@ class pyRanoid:
 
         return score
 
-    # --------------------------------------------------------------------------------------------
+
+# --------------------------------------------------------------------------------------------
+
+
+def file_drop_target(on_paths_dropped):
+    """
+    Make a drop target that passes the local paths of dropped files to a callback.
+
+    :param on_paths_dropped: Called with the list of dropped paths.
+    :type on_paths_dropped: callable
+    :return: The drop target, to add to a widget.
+    :rtype: Gtk.DropTarget
+    """
+    drop_target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+
+    def on_drop(_drop_target, file_list, _x, _y):
+        on_paths_dropped(local_paths(file_list.get_files()))
+        return True
+
+    drop_target.connect("drop", on_drop)
+    return drop_target
+
+
+# --------------------------------------------------------------------------------------------
+
+
+def finish_file_dialog(finish, result):
+    """
+    Return what a Gtk.FileDialog call chose, or None if the user cancelled it.
+
+    :param finish: The dialog's matching *_finish method.
+    :type finish: callable
+    :param result: The async result passed to the callback.
+    :type result: Gio.AsyncResult
+    :return: The chosen file(s), or None.
+    :rtype: Gio.File or Gio.ListModel or None
+    """
+    try:
+        return finish(result)
+    except GLib.Error as error:
+        if error.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+            return None
+        raise
+
+
+# --------------------------------------------------------------------------------------------
+
+
+def local_paths(files):
+    """
+    Return the local paths of files, leaving out ones that have none.
+
+    Files on a phone or network share that is not mounted have no local path.
+
+    :param files: The files.
+    :type files: list[Gio.File] or Gio.ListModel
+    :return: Their local paths.
+    :rtype: list[str]
+    """
+    paths = [file.get_path() for file in files]
+    return [path for path in paths if path is not None]
+
+
+# --------------------------------------------------------------------------------------------
+
+
+def launcher_for(path):
+    """
+    Make a launcher that opens a file or folder in the desktop's default app.
+
+    :param path: Path of the file or folder.
+    :type path: str
+    :return: The launcher.
+    :rtype: Gtk.FileLauncher
+    """
+    return Gtk.FileLauncher.new(Gio.File.new_for_path(path))
+
+
+# --------------------------------------------------------------------------------------------
+
+
+def load_preview(image_path):
+    """
+    Make a small texture of an image for the preview.
+
+    :param image_path: Path to the image.
+    :type image_path: str
+    :return: The preview texture.
+    :rtype: Gdk.Texture
+    """
+    with Image.open(image_path) as image:
+        image.thumbnail((PREVIEW_MAX_SIZE, PREVIEW_MAX_SIZE))
+        png_bytes = io.BytesIO()
+        image.convert("RGB").save(png_bytes, format="PNG")
+    return Gdk.Texture.new_from_bytes(GLib.Bytes.new(png_bytes.getvalue()))
+
+
+# --------------------------------------------------------------------------------------------
 
 
 def main():
     """Main entry point for GUI application."""
-    pyRanoid()
-    Gtk.main()
+    app = Adw.Application(application_id=APP_ID)
+
+    def on_activate(app):
+        window = app.get_active_window()
+        if window is None:
+            window = pyRanoid(app).window
+        window.present()
+
+    app.connect("activate", on_activate)
+    sys.exit(app.run(None))
 
 
 if __name__ == "__main__":
