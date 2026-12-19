@@ -2,7 +2,7 @@
 
 All notable changes to pyRanoid are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.1.0] - 2026-12-19
 
 ### Added
 
@@ -43,5 +43,5 @@ The first tagged release. Images made since the 2025 rewrite still open, includi
 - The app no longer changes its window from a background thread, which could crash it.
 - The app's window layout and icon now ship in the package, so an installed copy starts.
 
-[Unreleased]: https://github.com/omnone/pyRanoid/compare/v2.0.0...HEAD
+[2.1.0]: https://github.com/omnone/pyRanoid/releases/tag/v2.1.0
 [2.0.0]: https://github.com/omnone/pyRanoid/releases/tag/v2.0.0

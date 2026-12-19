@@ -73,7 +73,7 @@ uv tool install git+https://github.com/omnone/pyRanoid
 
 **For videos and audio:** also install [FFmpeg](https://ffmpeg.org) 5.1 or newer, for example `sudo apt install ffmpeg`. Ubuntu 22.04 and Debian 11 ship an older one, which still works for audio.
 
-That installs the latest code. To install a release, add its tag: `git+https://github.com/omnone/pyRanoid@v2.0.0`. Each [release](https://github.com/omnone/pyRanoid/releases) also has the wheel to download.
+That installs the latest code. To install a release, add its tag: `git+https://github.com/omnone/pyRanoid@v2.1.0`. Each [release](https://github.com/omnone/pyRanoid/releases) also has the wheel to download.
 
 **With the app:** first install GTK4, libadwaita and the libraries PyGObject is built against.
 
@@ -182,7 +182,7 @@ CI checks that `uv.lock` is up to date, runs `make lint` and `make test`, and bu
 **Releasing:**
 1. Add a section for the new version to [CHANGELOG.md](CHANGELOG.md).
 2. Set the new `__version__` in `src/pyRanoid/__init__.py` and commit both changes.
-3. Tag that commit and push both: `git tag v2.0.1 && git push origin master v2.0.1`.
+3. Tag that commit and push both: `git tag v2.1.1 && git push origin master v2.1.1`.
 
 CI then tests the tag, builds the wheel and sdist, and publishes them as a GitHub release. The release notes are the version's CHANGELOG.md section, and the release fails if that section is missing.
 
