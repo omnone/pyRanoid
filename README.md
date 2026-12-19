@@ -1,12 +1,37 @@
-# pyRanoid 🔒
+<p align="center">
+  <img src="src/pyRanoid/io.github.omnone.pyRanoid.png" width="96" alt="pyRanoid icon">
+</p>
 
-![CI](https://github.com/omnone/pyRanoid/actions/workflows/ci.yaml/badge.svg) ![Python](https://img.shields.io/badge/python-3.11+-blue.svg) ![License](https://img.shields.io/badge/license-MIT-green.svg)
+<h1 align="center">pyRanoid</h1>
 
-**Hide files inside an ordinary-looking image.** pyRanoid compresses and encrypts your files, then tucks them into the lowest bit of each pixel's colors. The picture looks the same; only someone with the password or the private key can get the files back.
+<p align="center">
+  <b>Hide encrypted files inside ordinary images.</b><br>
+  AES-256-GCM with Argon2id or RSA-4096, with a GTK4 app and a CLI.
+</p>
+
+<p align="center">
+  <a href="https://github.com/omnone/pyRanoid/actions/workflows/ci.yaml"><img src="https://github.com/omnone/pyRanoid/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/omnone/pyRanoid/releases/latest"><img src="https://img.shields.io/github/v/release/omnone/pyRanoid" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/python-3.11+-blue.svg" alt="Python 3.11+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT license"></a>
+</p>
+
+pyRanoid compresses and encrypts your files, then tucks them into the lowest bit of each pixel's colors. The picture looks the same; only someone with the password or the private key can get the files back.
 
 <p align="center">
   <img src="screenshot.png" width="420" alt="pyRanoid hiding two files in a sunset picture">
 </p>
+
+## Quick start
+
+```bash
+uv tool install git+https://github.com/omnone/pyRanoid
+pyranoid capacity photo.png                          # how much fits
+pyranoid encrypt photo.png secret.pdf -o hidden.png -p
+pyranoid decrypt hidden.png -d ./extracted -p
+```
+
+For the app, see [Install](#install).
 
 ## How it works
 
@@ -48,13 +73,23 @@ That installs the latest code. To install a release, add its tag: `git+https://g
 
 **With the app:** first install GTK4, libadwaita and the libraries PyGObject is built against.
 
-```bash
-# Fedora
-sudo dnf install gcc pkgconf-pkg-config python3-devel cairo-gobject-devel gobject-introspection-devel gtk4 libadwaita
+<details>
+<summary>Fedora</summary>
 
-# Ubuntu 24.04+ / Debian 13+
+```bash
+sudo dnf install gcc pkgconf-pkg-config python3-devel cairo-gobject-devel gobject-introspection-devel gtk4 libadwaita
+```
+
+</details>
+
+<details>
+<summary>Ubuntu 24.04+ / Debian 13+</summary>
+
+```bash
 sudo apt install pkg-config python3-dev libcairo2-dev libgirepository-2.0-dev gir1.2-gtk-4.0 gir1.2-adw-1
 ```
+
+</details>
 
 Then install pyRanoid with the `gui` extra, and optionally add it to your app menu:
 
@@ -97,6 +132,8 @@ See [CLI.md](CLI.md) for every option.
 - **There is no recovery.** A forgotten password or a lost private key means the files are gone.
 - **Let the CLI prompt for passwords.** Use `-p` on its own: `-p mypassword` ends up in your shell history.
 
+[SECURITY.md](SECURITY.md) has the full list of what pyRanoid protects and what it does not.
+
 ## Development
 
 Install the system packages from "With the app" first: `make install` builds PyGObject.
@@ -113,6 +150,9 @@ make build       # wheel and sdist in dist/
 ```
 
 Run `make help` for the rest (coverage reports, unit or integration tests only).
+
+<details>
+<summary>Project layout, CI and releasing</summary>
 
 ```
 src/pyRanoid/
@@ -133,9 +173,11 @@ CI checks that `uv.lock` is up to date, runs `make lint` and `make test`, and bu
 
 CI then tests the tag, builds the wheel and sdist, and publishes them as a GitHub release. The release notes are the version's CHANGELOG.md section, and the release fails if that section is missing.
 
+</details>
+
 ## Contributing
 
-Issues and pull requests are welcome. Please make sure `make lint` and `make test` pass, and add tests for new behavior.
+Issues and pull requests are welcome. Please make sure `make lint` and `make test` pass, and add tests for new behavior. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 
