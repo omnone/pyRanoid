@@ -533,3 +533,92 @@ class TestNoLeftoverFiles:
             )
 
         assert os.listdir(empty_cwd) == []
+
+
+class TestCompression:
+    """Payloads are gzip-compressed, and older uncompressed images still decrypt."""
+
+    def test_archive_is_gzip(self, test_text_file, temp_dir):
+        archive_path = os.path.join(temp_dir, "payload.tar")
+        utils.create_tar_archive(test_text_file, archive_path)
+
+        with open(archive_path, "rb") as f:
+            assert f.read(2) == b"\x1f\x8b"
+
+    def test_compressible_file_bigger_than_capacity_fits(
+        self, small_test_image, temp_dir
+    ):
+        big_text = os.path.join(temp_dir, "big.txt")
+        with open(big_text, "w") as f:
+            f.write("a" * (utils.image_capacity(small_test_image) * 10))
+
+        utils.encrypt_image(
+            small_test_image, big_text, os.path.join(temp_dir, "o.png"), password="pw"
+        )
+
+    def test_decrypts_images_made_before_compression(
+        self, test_image, test_text_file, temp_dir, monkeypatch
+    ):
+        def create_uncompressed_tar(source_file, tar_path):
+            with tarfile.open(tar_path, "w") as tar:
+                tar.add(source_file, arcname=os.path.basename(source_file))
+
+        stego_image = os.path.join(temp_dir, "old.png")
+        with monkeypatch.context() as patched:
+            patched.setattr(utils, "create_tar_archive", create_uncompressed_tar)
+            utils.encrypt_image(test_image, test_text_file, stego_image, password="pw")
+
+        output_dir = os.path.join(temp_dir, "out")
+        os.makedirs(output_dir)
+        files = utils.decrypt_image(stego_image, output_dir=output_dir, password="pw")
+
+        assert files == [os.path.basename(test_text_file)]
+
+
+class TestCapacity:
+    """The capacity estimate is safe for files that do not compress, and not far off."""
+
+    @pytest.mark.parametrize(
+        ("width", "height", "file_count"),
+        [(1000, 1000, 1), (4000, 3000, 1), (4000, 3000, 5)],
+    )
+    def test_incompressible_files_of_capacity_size_fit_in_rsa_mode(
+        self, temp_dir, rsa_keypair, width, height, file_count
+    ):
+        image_path = os.path.join(temp_dir, "carrier.png")
+        Image.new("RGB", (width, height)).save(image_path)
+        file_size = (
+            utils.image_capacity(image_path, file_count=file_count) // file_count
+        )
+        file_paths = []
+        for index in range(file_count):
+            file_path = os.path.join(temp_dir, f"random{index}.bin")
+            with open(file_path, "wb") as f:
+                f.write(os.urandom(file_size))
+            file_paths.append(file_path)
+
+        utils.encrypt_image(
+            image_path,
+            file_paths,
+            os.path.join(temp_dir, "o.png"),
+            rsa_public_key_path=rsa_keypair["public_key_path"],
+        )
+
+    def test_estimate_is_close_to_the_raw_lsb_space(self, test_image):
+        lsb_bytes = 1000 * 1000 * 3 // 8
+        assert 0.99 * lsb_bytes < utils.image_capacity(test_image) < lsb_bytes
+
+    def test_format_size(self):
+        assert utils.format_size(512) == "512 bytes"
+        assert utils.format_size(1536) == "1.5 KB"
+        assert utils.format_size(5 * 1024**2) == "5.0 MB"
+
+
+def test_encrypt_image_refuses_non_png_output(test_image, test_text_file, temp_dir):
+    """A .jpg name invites lossy re-saving, which destroys the hidden data."""
+    output_path = os.path.join(temp_dir, "hidden.jpg")
+
+    with pytest.raises(ValueError, match=r"must be a \.png file"):
+        utils.encrypt_image(test_image, test_text_file, output_path, password="pw")
+
+    assert not os.path.exists(output_path)

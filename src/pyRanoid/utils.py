@@ -28,7 +28,7 @@ Utility functions for steganography operations.
 
 This module provides functions for encrypting files into images and decrypting
 files from images using steganography techniques (LSB - Least Significant Bit).
-The files are packed into a tar archive and encrypted before hiding.
+The files are packed into a gzip-compressed tar archive and encrypted before hiding.
 """
 
 import os
@@ -60,6 +60,11 @@ PASSWORD_LENGTH = 32
 
 PASSWORD_LENGTH_FIELD_BYTES = 4
 SMALLEST_PAYLOAD_BYTES = PASSWORD_LENGTH_FIELD_BYTES + SALT_SIZE + NONCE_SIZE + TAG_SIZE
+RSA_PAYLOAD_FRAMING_BYTES = SMALLEST_PAYLOAD_BYTES + RSA_KEY_SIZE // 8
+ARCHIVE_FRAMING_BYTES = 1024
+TAR_ENTRY_BYTES = 512
+GZIP_BLOCK_BYTES = 16 * 1024
+GZIP_BLOCK_HEADER_BYTES = 5
 
 WRONG_SECRET_MESSAGE = "Wrong password or key, or the image was modified"
 
@@ -293,6 +298,24 @@ def decrypt_password_with_rsa(encrypted_password, private_key):
 # --------------------------------------------------------------------------------------------
 
 
+def check_png_output(output_path):
+    """
+    Refuse an output image that is not a PNG: lossy formats such as JPEG destroy hidden data.
+
+    :param output_path: Path where the output image will be saved.
+    :type output_path: str
+    :raises ValueError: If output_path does not end in .png.
+    """
+    if not output_path.lower().endswith(".png"):
+        raise ValueError(
+            "The output image must be a .png file: lossy formats such as JPEG "
+            "would destroy the hidden data"
+        )
+
+
+# --------------------------------------------------------------------------------------------
+
+
 def encrypt_image(
     image_path, target_paths, output_path, password=None, rsa_public_key_path=None
 ):
@@ -307,14 +330,14 @@ def encrypt_image(
     :type image_path: str
     :param target_paths: Path(s) to file(s) to encrypt and hide. Can be a string or list.
     :type target_paths: str or list[str]
-    :param output_path: Path where the output image will be saved.
+    :param output_path: Path where the output image will be saved; must end in .png.
     :type output_path: str
     :param password: Password for encryption (password mode). Mutually exclusive with rsa_public_key_path.
     :type password: str or None
     :param rsa_public_key_path: Path to RSA public key file (RSA mode). Mutually exclusive with password.
     :type rsa_public_key_path: str or None
-    :raises ValueError: If the image is too small for the files, or if neither or
-        both password and rsa_public_key_path are provided.
+    :raises ValueError: If the image is too small for the files, output_path is not
+        a .png file, or neither or both password and rsa_public_key_path are provided.
     """
     if (password is None and rsa_public_key_path is None) or (
         password is not None and rsa_public_key_path is not None
@@ -322,6 +345,7 @@ def encrypt_image(
         raise ValueError(
             "Must provide either 'password' or 'rsa_public_key_path', but not both"
         )
+    check_png_output(output_path)
 
     encrypted_password = None
     if rsa_public_key_path:
@@ -343,8 +367,8 @@ def encrypt_image(
         bits_needed = LENGTH_HEADER_BITS + enc_len * 8
         if bits_needed > flat.size:
             raise ValueError(
-                f"Image too small for data: it can hold {flat.size // 8} bytes, "
-                f"the encrypted files need {bits_needed // 8}"
+                f"Image too small for data: it can hold {format_size(flat.size // 8)}, "
+                f"the encrypted files need {format_size(bits_needed // 8)}"
             )
 
         header = struct.pack(">I", enc_len)
@@ -438,9 +462,64 @@ def decrypt_image(
 # --------------------------------------------------------------------------------------------
 
 
+def image_capacity(image_path, file_count=1):
+    """
+    Estimate how many bytes of files an image can hide, assuming they do not compress.
+
+    Reads only the image header, so it is fast even for large images. The estimate keeps
+    room for the worst case: RSA mode, zlib storing data it cannot compress in blocks of
+    about 16 KB with a 5-byte header each, and a tar header and padding for every file.
+
+    :param image_path: Path to the carrier image.
+    :type image_path: str
+    :param file_count: How many files will be hidden.
+    :type file_count: int
+    :return: Bytes of files that fit; files that compress well can be larger.
+    :rtype: int
+    """
+    with Image.open(image_path) as image:
+        width, height = image.size
+    lsb_bytes = width * height * 3 // 8
+    gzip_block_count = lsb_bytes // GZIP_BLOCK_BYTES + 1
+    free_bytes = (
+        lsb_bytes
+        - LENGTH_HEADER_BITS // 8
+        - RSA_PAYLOAD_FRAMING_BYTES
+        - ARCHIVE_FRAMING_BYTES
+        - gzip_block_count * GZIP_BLOCK_HEADER_BYTES
+        - file_count * TAR_ENTRY_BYTES
+    )
+    return max(free_bytes, 0)
+
+
+# --------------------------------------------------------------------------------------------
+
+
+def format_size(num_bytes):
+    """
+    Format a byte count for people, e.g. 1536 -> "1.5 KB".
+
+    :param num_bytes: Number of bytes.
+    :type num_bytes: int
+    :return: The size with a unit.
+    :rtype: str
+    """
+    if num_bytes < 1024:
+        return f"{num_bytes} bytes"
+    if num_bytes < 1024**2:
+        return f"{num_bytes / 1024:.1f} KB"
+    return f"{num_bytes / 1024**2:.1f} MB"
+
+
+# --------------------------------------------------------------------------------------------
+
+
 def create_tar_archive(source_files, tar_path):
     """
-    Create an uncompressed tar archive containing one or more files.
+    Create a gzip-compressed tar archive containing one or more files.
+
+    Reading uses tarfile's auto-detection, so images made before compression
+    (plain tar) still decrypt.
 
     :param source_files: List of file paths to archive, or a single file path string.
     :type source_files: list[str] or str
@@ -458,7 +537,7 @@ def create_tar_archive(source_files, tar_path):
             f"Files to hide must have different names: {', '.join(duplicate_names)}"
         )
 
-    with tarfile.open(tar_path, "w") as tar:
+    with tarfile.open(tar_path, "w:gz") as tar:
         for source_file, arcname in zip(source_files, arcnames):
             tar.add(source_file, arcname=arcname)
 

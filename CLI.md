@@ -1,12 +1,12 @@
 # CLI Usage
 
-**Commands:** `encrypt`, `decrypt`, `keygen`  
+**Commands:** `encrypt`, `decrypt`, `keygen`, `capacity`  
 
 **Run:**
 ```bash
-uv run pyranoid <command> [options]
-# or if installed
 pyranoid <command> [options]
+# or from a checkout
+uv run pyranoid <command> [options]
 ```
 
 ## Modes
@@ -18,19 +18,19 @@ pyranoid <command> [options]
 ## 1. Key Generation
 Generate 4096-bit RSA keys.  
 ```bash
-uv run pyranoid keygen [-priv PATH] [-pub PATH]
+pyranoid keygen [-priv PATH] [-pub PATH]
 ```
 - Prompts to encrypt private key (recommended)  
 
 ---
 
 ## 2. Encrypt
-Hide a file in an image.  
+Hide one or more files in an image. Files are compressed, then encrypted.  
 ```bash
-uv run pyranoid encrypt <image> <target> [options]
+pyranoid encrypt <image> <file> [<file> ...] [options]
 ```
 **Options:**  
-- `-o PATH` – output image (default: `output.png`)  
+- `-o PATH` – output image, must end in `.png` (default: `output.png`)  
 - `--public-key PATH` – RSA mode  
 - `-p [PASSWORD]` – password mode  
 
@@ -39,7 +39,7 @@ uv run pyranoid encrypt <image> <target> [options]
 ## 3. Decrypt
 Extract hidden file.  
 ```bash
-uv run pyranoid decrypt <image> [options]
+pyranoid decrypt <image> [options]
 ```
 **Options:**  
 - `-d PATH` – output directory  
@@ -49,16 +49,25 @@ uv run pyranoid decrypt <image> [options]
 
 ---
 
+## 4. Capacity
+Show how much an image can hide (more if the files compress).  
+```bash
+pyranoid capacity <image>
+```
+
+---
+
 ## Examples
 **Password Mode**
 ```bash
-uv run pyranoid encrypt photo.png secret.txt -p -o hidden.png
-uv run pyranoid decrypt hidden.png -p -d ./output
+pyranoid capacity photo.png
+pyranoid encrypt photo.png secret.txt notes.pdf -o hidden.png -p
+pyranoid decrypt hidden.png -p -d ./output
 ```
 
 **RSA Mode**
 ```bash
-uv run pyranoid keygen
-uv run pyranoid encrypt photo.png file.pdf --public-key public.pem -o hidden.png
-uv run pyranoid decrypt hidden.png --private-key private.pem -d ./output
+pyranoid keygen
+pyranoid encrypt photo.png file.pdf --public-key public.pem -o hidden.png
+pyranoid decrypt hidden.png --private-key private.pem -d ./output
 ```

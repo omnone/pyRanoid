@@ -100,7 +100,7 @@ class TestEncryptCommand:
 
         args = MagicMock()
         args.image = test_image
-        args.target = test_text_file
+        args.files = [test_text_file]
         args.output = output_path
         args.password = "TestPassword123!"
         args.public_key = None
@@ -120,7 +120,7 @@ class TestEncryptCommand:
 
         args = MagicMock()
         args.image = test_image
-        args.target = test_text_file
+        args.files = [test_text_file]
         args.output = output_path
         args.password = None
         args.public_key = rsa_keypair["public_key_path"]
@@ -134,7 +134,7 @@ class TestEncryptCommand:
         """Test encrypt command with invalid image path."""
         args = MagicMock()
         args.image = os.path.join(temp_dir, "nonexistent.png")
-        args.target = "somefile.txt"
+        args.files = ["somefile.txt"]
         args.password = "test"
         args.public_key = None
 
@@ -148,7 +148,7 @@ class TestEncryptCommand:
         """Test encrypt command with invalid target file."""
         args = MagicMock()
         args.image = test_image
-        args.target = os.path.join(temp_dir, "nonexistent.txt")
+        args.files = [os.path.join(temp_dir, "nonexistent.txt")]
         args.password = "test"
         args.public_key = None
 
@@ -166,7 +166,7 @@ class TestEncryptCommand:
 
         args = MagicMock()
         args.image = test_image
-        args.target = test_text_file
+        args.files = [test_text_file]
         args.output = output_path
         args.password = "ProvidedPassword123!"
         args.public_key = None
@@ -188,7 +188,7 @@ class TestEncryptCommand:
 
         args = MagicMock()
         args.image = test_image
-        args.target = test_text_file
+        args.files = [test_text_file]
         args.output = output_path
         args.password = None
 
@@ -548,3 +548,67 @@ class TestKeygenCommand:
             private_key, private_key_path, "KeyPassword123!"
         )
         mock_save_public.assert_called_once_with(public_key, public_key_path)
+
+
+class TestMultipleFilesAndCapacity:
+    """Encrypt takes several files; capacity reports what an image can hide."""
+
+    @patch(
+        "sys.argv", ["pyranoid", "encrypt", "image.png", "a.txt", "b.pdf", "-p", "pw"]
+    )
+    @patch("pyRanoid.cli.encrypt_command")
+    def test_main_parses_several_files(self, mock_encrypt_cmd):
+        cli.main()
+
+        assert mock_encrypt_cmd.call_args[0][0].files == ["a.txt", "b.pdf"]
+
+    @patch("sys.argv", ["pyranoid", "capacity", "image.png"])
+    @patch("pyRanoid.cli.capacity_command")
+    def test_main_runs_capacity(self, mock_capacity_cmd):
+        cli.main()
+
+        assert mock_capacity_cmd.call_args[0][0].image == "image.png"
+
+    def test_encrypt_command_hides_several_files(
+        self, test_image, test_text_file, test_binary_file, temp_dir
+    ):
+        output_path = os.path.join(temp_dir, "stego.png")
+        args = MagicMock()
+        args.image = test_image
+        args.files = [test_text_file, test_binary_file]
+        args.output = output_path
+        args.password = "pw"
+        args.public_key = None
+
+        cli.encrypt_command(args)
+
+        files = cli.decrypt_image(
+            output_path, output_dir=temp_dir + "/out", password="pw"
+        )
+        assert sorted(files) == ["test_binary.bin", "test_file.txt"]
+
+    def test_encrypt_command_refuses_jpg_before_asking_for_password(
+        self, test_image, test_text_file, temp_dir
+    ):
+        args = MagicMock()
+        args.image = test_image
+        args.files = [test_text_file]
+        args.output = os.path.join(temp_dir, "stego.jpg")
+        args.password = True
+        args.public_key = None
+
+        with (
+            patch("pyRanoid.cli.get_password") as mock_get_password,
+            pytest.raises(SystemExit),
+        ):
+            cli.encrypt_command(args)
+
+        mock_get_password.assert_not_called()
+
+    def test_capacity_command(self, test_image, capsys):
+        args = MagicMock()
+        args.image = test_image
+
+        cli.capacity_command(args)
+
+        assert "can hide about 364.0 KB" in capsys.readouterr().out

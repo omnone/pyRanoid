@@ -28,7 +28,7 @@ class TestCLIIntegrationPasswordMode:
 
         args = MagicMock()
         args.image = test_image
-        args.target = test_text_file
+        args.files = [test_text_file]
         args.output = output_path
         args.password = "TestPass123!"
         args.public_key = None
@@ -66,7 +66,7 @@ class TestCLIIntegrationPasswordMode:
 
         args = MagicMock()
         args.image = test_image
-        args.target = test_text_file
+        args.files = [test_text_file]
         args.output = output_path
         args.password = "DirectPassword123!"
         args.public_key = None
@@ -110,7 +110,7 @@ class TestCLIIntegrationPasswordMode:
 
         encrypt_args = MagicMock()
         encrypt_args.image = test_image
-        encrypt_args.target = test_text_file
+        encrypt_args.files = [test_text_file]
         encrypt_args.output = encrypted_path
         encrypt_args.password = password
         encrypt_args.public_key = None
@@ -147,7 +147,7 @@ class TestCLIIntegrationPasswordMode:
 
         encrypt_args = MagicMock()
         encrypt_args.image = test_image
-        encrypt_args.target = test_binary_file
+        encrypt_args.files = [test_binary_file]
         encrypt_args.output = encrypted_path
         encrypt_args.password = password
         encrypt_args.public_key = None
@@ -205,7 +205,7 @@ class TestCLIIntegrationRSAMode:
 
         args = MagicMock()
         args.image = test_image
-        args.target = test_text_file
+        args.files = [test_text_file]
         args.output = output_path
         args.password = None
         args.public_key = rsa_keypair["public_key_path"]
@@ -257,7 +257,7 @@ class TestCLIIntegrationRSAMode:
 
         encrypt_args = MagicMock()
         encrypt_args.image = test_image
-        encrypt_args.target = test_text_file
+        encrypt_args.files = [test_text_file]
         encrypt_args.output = encrypted_path
         encrypt_args.password = None
         encrypt_args.public_key = rsa_keypair["public_key_path"]

@@ -18,9 +18,12 @@ from rich.panel import Panel
 from rich.text import Text
 
 from .utils import (
+    check_png_output,
     decrypt_image,
     encrypt_image,
+    format_size,
     generate_rsa_keypair,
+    image_capacity,
     is_private_key_encrypted,
     save_private_key,
     save_public_key,
@@ -92,7 +95,14 @@ def get_key_password():
 def encrypt_command(args):
     """Handle the encrypt command."""
     validate_path(args.image, must_exist=True)
-    validate_path(args.target, must_exist=True)
+    for file_path in args.files:
+        validate_path(file_path, must_exist=True)
+    file_names = ", ".join(args.files)
+    try:
+        check_png_output(args.output)
+    except ValueError as e:
+        console.print(f"[red]Error: {e}[/red]")
+        sys.exit(1)
 
     if args.public_key:
         validate_path(args.public_key, must_exist=True)
@@ -103,19 +113,19 @@ def encrypt_command(args):
 
     try:
         with console.status(
-            f"[bold green]Hiding {args.target} in {args.image}...[/bold green]",
+            f"[bold green]Hiding {file_names} in {args.image}...[/bold green]",
             spinner="dots",
         ):
             if args.public_key:
                 encrypt_image(
                     args.image,
-                    args.target,
+                    args.files,
                     output_path=args.output,
                     rsa_public_key_path=args.public_key,
                 )
                 absolute_output_path = os.path.abspath(args.output)
                 console.print(
-                    f"[green]✓ Successfully hidden {args.target} in {args.image} as {absolute_output_path}[/green]"
+                    f"[green]✓ Successfully hidden {file_names} in {args.image} as {absolute_output_path}[/green]"
                 )
                 console.print(
                     "[yellow]Note: A random password was generated and encrypted with your RSA public key.[/yellow]"
@@ -123,13 +133,13 @@ def encrypt_command(args):
             else:
                 encrypt_image(
                     args.image,
-                    args.target,
+                    args.files,
                     output_path=args.output,
                     password=password,
                 )
                 absolute_output_path = os.path.abspath(args.output)
                 console.print(
-                    f"[green]✓ Successfully hidden {args.target} in {args.image} as {absolute_output_path}[/green]"
+                    f"[green]✓ Successfully hidden {file_names} in {args.image} as {absolute_output_path}[/green]"
                 )
     except Exception as e:
         console.print(f"[red]Error during encryption: {e}[/red]")
@@ -227,6 +237,25 @@ def decrypt_command(args):
 # --------------------------------------------------------------------------------------------
 
 
+def capacity_command(args):
+    """Handle the capacity command."""
+    validate_path(args.image, must_exist=True)
+
+    try:
+        capacity = image_capacity(args.image)
+    except Exception as e:
+        console.print(f"[red]Error reading image: {e}[/red]")
+        sys.exit(1)
+
+    console.print(
+        f"[green]{args.image} can hide about {format_size(capacity)} of files "
+        "(more if they compress).[/green]"
+    )
+
+
+# --------------------------------------------------------------------------------------------
+
+
 def keygen_command(args):
     """Handle the keygen command to generate RSA key pairs."""
     try:
@@ -292,7 +321,9 @@ def main():
         "encrypt", help="Encrypt a file into an image"
     )
     encrypt_parser.add_argument("image", help="Path to the carrier image")
-    encrypt_parser.add_argument("target", help="Path to the file to encrypt")
+    encrypt_parser.add_argument(
+        "files", nargs="+", metavar="FILE", help="File(s) to hide in the image"
+    )
     encrypt_parser.add_argument(
         "-o",
         "--output",
@@ -350,6 +381,11 @@ def main():
         help="Password for RSA private key (if encrypted)",
     )
 
+    capacity_parser = subparsers.add_parser(
+        "capacity", help="Show how much an image can hide"
+    )
+    capacity_parser.add_argument("image", help="Path to the carrier image")
+
     keygen_parser = subparsers.add_parser(
         "keygen", help="Generate RSA key pair for encryption/decryption"
     )
@@ -372,6 +408,8 @@ def main():
         encrypt_command(args)
     elif args.command == "decrypt":
         decrypt_command(args)
+    elif args.command == "capacity":
+        capacity_command(args)
     elif args.command == "keygen":
         keygen_command(args)
     else:
