@@ -44,6 +44,8 @@ pyRanoid needs Python 3.11+. The commands below use [uv](https://github.com/astr
 uv tool install git+https://github.com/omnone/pyRanoid
 ```
 
+That installs the latest code. To install a release, add its tag: `git+https://github.com/omnone/pyRanoid@v2.0.0`. Each [release](https://github.com/omnone/pyRanoid/releases) also has the wheel to download.
+
 **With the app:** first install GTK4, libadwaita and the libraries PyGObject is built against.
 
 ```bash
@@ -122,7 +124,9 @@ src/pyRanoid/
 src/tests/         # unit/ and integration/ tests
 ```
 
-CI runs `make lint` and `make test` on Python 3.11 and 3.14 for every push and pull request to `master`.
+CI checks that `uv.lock` is up to date, runs `make lint` and `make test`, and builds and checks the wheel, on Python 3.11 and 3.14 for every push and pull request to `master`. Dependabot opens one grouped pull request a month for GitHub Actions and one for Python packages.
+
+**Releasing:** set the new `__version__` in `src/pyRanoid/__init__.py`, commit it, then tag that commit and push both: `git tag v2.0.1 && git push origin master v2.0.1`. CI tests the tag, builds the wheel and sdist, and publishes them as a GitHub release with generated notes.
 
 ## Contributing
 

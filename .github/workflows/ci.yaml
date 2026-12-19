@@ -6,6 +6,7 @@ on:
   pull_request:
     branches:
       - master
+  workflow_call:
 
 jobs:
   build:
@@ -38,6 +39,9 @@ jobs:
         with:
           enable-cache: true
 
+      - name: Check the lockfile is up to date
+        run: uv lock --check
+
       - name: Install dependencies
         run: make install
 
@@ -46,3 +50,10 @@ jobs:
 
       - name: Run tests
         run: make test
+
+      - name: Build and check the wheel
+        run: |
+          make build
+          uv run --isolated --no-project --with dist/*.whl pyranoid --help
+          unzip -l dist/*.whl | grep -q pyRanoid/pyRanoid.ui
+          unzip -l dist/*.whl | grep -q pyRanoid/io.github.omnone.pyRanoid.png
