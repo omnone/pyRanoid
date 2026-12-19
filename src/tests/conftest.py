@@ -2,11 +2,12 @@
 Pytest configuration and fixtures for pyRanoid tests.
 """
 
-import pytest
 import os
-import tempfile
-from PIL import Image
 import shutil
+import tempfile
+
+import pytest
+from PIL import Image
 
 
 @pytest.fixture
@@ -70,8 +71,9 @@ def large_test_file(temp_dir):
     file_path = os.path.join(temp_dir, "large_file.txt")
     with open(file_path, "w") as f:
         # Create a ~1MB file
-        for i in range(10000):
-            f.write(f"Line {i}: This is a test line with some content.\n")
+        f.writelines(
+            f"Line {i}: This is a test line with some content.\n" for i in range(10000)
+        )
     return file_path
 
 
@@ -96,8 +98,8 @@ def strong_password():
 @pytest.fixture
 def rsa_keypair(temp_dir):
     """Generate RSA key pair and save to temp directory."""
-    import sys
     import os
+    import sys
 
     test_dir = os.path.dirname(__file__)
     src_dir = "../../"
@@ -123,8 +125,8 @@ def rsa_keypair(temp_dir):
 @pytest.fixture
 def rsa_keypair_with_password(temp_dir):
     """Generate password-protected RSA key pair."""
-    import sys
     import os
+    import sys
 
     test_dir = os.path.dirname(__file__)
     src_dir = "../../"

@@ -71,7 +71,7 @@ class pyRanoid:
 
     def __init__(self):
         self.base_path = os.path.dirname(__file__)
-        ui_path = os.path.join(self.base_path, "../../pyRanoid.ui")
+        ui_path = os.path.join(self.base_path, "pyRanoid.ui")
 
         self.builder = Gtk.Builder()
         try:
@@ -83,7 +83,7 @@ class pyRanoid:
         self.window = self.builder.get_object("window")
         self.window.connect("destroy", Gtk.main_quit)
 
-        icon_path = os.path.join(self.base_path, "../../icon.png")
+        icon_path = os.path.join(self.base_path, "icon.png")
         try:
             if os.path.exists(icon_path):
                 pixbuf = GdkPixbuf.Pixbuf.new_from_file(

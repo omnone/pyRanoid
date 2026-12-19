@@ -17,7 +17,7 @@ test_dir = os.path.dirname(__file__)
 src_dir = "../../"
 sys.path.insert(0, os.path.abspath(os.path.join(test_dir, src_dir)))
 
-import pyRanoid.utils as utils  # noqa: E402
+from pyRanoid import utils
 
 
 class TestTarArchiveFunctions:

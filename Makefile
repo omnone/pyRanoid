@@ -1,4 +1,4 @@
-.PHONY: help test test-unit test-integration test-cov test-cov-html clean install lint format build run run-cli run-gui
+.PHONY: help test test-unit test-integration test-cov test-cov-html install lint format build run run-cli run-gui
 
 help:
 	@echo "pyRanoid Commands"
@@ -21,8 +21,8 @@ help:
 	@echo "  make test-cov-html     - Run tests with HTML coverage report"
 	@echo ""
 	@echo "Development:"
-	@echo "  make lint              - Run linter checks"
-	@echo "  make format            - Format code with black/ruff"
+	@echo "  make lint              - Check lint and formatting (what CI runs)"
+	@echo "  make format            - Fix lint issues and format code with ruff"
 	@echo ""
 
 test:
@@ -50,7 +50,6 @@ test-cov-html:
 install:
 	@echo "Installing dependencies and package..."
 	uv sync --all-extras
-	uv pip install -e .
 
 build:
 	@echo "Building distribution packages..."
@@ -63,27 +62,21 @@ run: run-cli
 run-cli:
 	@echo "Starting pyRanoid CLI..."
 	@echo ""
-	uv run python main.py
+	uv run pyranoid
 
 run-gui:
 	@echo "Starting pyRanoid GUI..."
 	@echo ""
-	uv run python -m pyRanoid.gui
+	uv run pyranoid-gui
 
 lint:
-	@echo "Running linter..."
-	@if command -v ruff >/dev/null 2>&1; then \
-		uv run ruff check --fix src/; \
-	else \
-		echo "Ruff not installed. Install with: uv add --dev ruff"; \
-	fi
+	@echo "Checking lint and formatting..."
+	uv run ruff check src/
+	uv run ruff format --check src/
 
 format:
-	@echo "Formatting code..."
-	@if command -v ruff >/dev/null 2>&1; then \
-		uv run ruff format src/; \
-	else \
-		echo "Ruff not installed. Install with: uv add --dev ruff"; \
-	fi
+	@echo "Fixing lint issues and formatting code..."
+	uv run ruff check --fix src/
+	uv run ruff format src/
 
 

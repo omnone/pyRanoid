@@ -4,7 +4,7 @@
 
 **Run:**
 ```bash
-uv run python main.py <command> [options]
+uv run pyranoid <command> [options]
 # or if installed
 pyranoid <command> [options]
 ```
@@ -18,7 +18,7 @@ pyranoid <command> [options]
 ## 1. Key Generation
 Generate 4096-bit RSA keys.  
 ```bash
-uv run python main.py keygen [-priv PATH] [-pub PATH]
+uv run pyranoid keygen [-priv PATH] [-pub PATH]
 ```
 - Prompts to encrypt private key (recommended)  
 
@@ -27,7 +27,7 @@ uv run python main.py keygen [-priv PATH] [-pub PATH]
 ## 2. Encrypt
 Hide a file in an image.  
 ```bash
-uv run python main.py encrypt <image> <target> [options]
+uv run pyranoid encrypt <image> <target> [options]
 ```
 **Options:**  
 - `-o PATH` – output image (default: `output.png`)  
@@ -39,7 +39,7 @@ uv run python main.py encrypt <image> <target> [options]
 ## 3. Decrypt
 Extract hidden file.  
 ```bash
-uv run python main.py decrypt <image> [options]
+uv run pyranoid decrypt <image> [options]
 ```
 **Options:**  
 - `-d PATH` – output directory  
@@ -52,13 +52,13 @@ uv run python main.py decrypt <image> [options]
 ## Examples
 **Password Mode**
 ```bash
-uv run python main.py encrypt photo.png secret.txt -p -o hidden.png
-uv run python main.py decrypt hidden.png -p -d ./output
+uv run pyranoid encrypt photo.png secret.txt -p -o hidden.png
+uv run pyranoid decrypt hidden.png -p -d ./output
 ```
 
 **RSA Mode**
 ```bash
-uv run python main.py keygen
-uv run python main.py encrypt photo.png file.pdf --public-key public.pem -o hidden.png
-uv run python main.py decrypt hidden.png --private-key private.pem -d ./output
+uv run pyranoid keygen
+uv run pyranoid encrypt photo.png file.pdf --public-key public.pem -o hidden.png
+uv run pyranoid decrypt hidden.png --private-key private.pem -d ./output
 ```

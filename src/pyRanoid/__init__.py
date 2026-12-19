@@ -3,7 +3,7 @@ PyRanoid - A steganography tool for hiding files in images.
 
 This package provides both GUI and CLI interfaces for encrypting files into
 images and decrypting files from images using LSB (Least Significant Bit)
-steganography combined with AES-256-CBC encryption.
+steganography combined with AES-256-GCM encryption.
 
 Modules:
     - gui: GTK3-based graphical user interface

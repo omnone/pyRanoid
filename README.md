@@ -2,15 +2,15 @@
 
 ![Tests](https://github.com/omnone/pyRanoid/workflows/Tests/badge.svg) ![Python](https://img.shields.io/badge/python-3.11+-blue.svg) ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
-**pyRanoid** is a Python tool for secure file concealment. It uses LSB steganography to hide files inside images. The file data is encrypted with AES-256-CBC. The program supports two methods for generating the AES key: either using a hardcoded user password or generating a random one. In the latter case, the random password is securely encrypted using RSA keys before use. This combination of RSA, AES, and steganography ensures your sensitive data is both encrypted and hidden from plain sight.
+**pyRanoid** is a Python tool for secure file concealment. It uses LSB steganography to hide files inside images. The file data is encrypted with AES-256-GCM. The program supports two methods for generating the AES key: either using a hardcoded user password or generating a random one. In the latter case, the random password is securely encrypted using RSA keys before use. This combination of RSA, AES, and steganography ensures your sensitive data is both encrypted and hidden from plain sight.
 
 <img src="screenshot.png" width="650" height="410">
 
 ## Features
 
 ### Security
-- **AES-256-CBC Encryption**: Military-grade encryption using the Advanced Encryption Standard with 256-bit keys
-- **PBKDF2 Key Derivation**: Secure password-based key derivation with 100,000 iterations using HMAC-SHA256
+- **AES-256-GCM Encryption**: Authenticated encryption using the Advanced Encryption Standard with 256-bit keys
+- **Argon2id Key Derivation**: Memory-hard password-based key derivation that resists GPU cracking
 - **Random Salt & IV**: Each encryption uses unique randomly generated salt and initialization vectors
 - **Cryptographic Integrity**: Built on the industry-standard `cryptography` library
 
@@ -36,7 +36,7 @@
 ## Requirements
 - Python 3.11 or higher
 - Dependencies (automatically managed via uv)
-- GTK3 libraries (for GUI mode)
+- GTK3 libraries and the `gui` extra, `pyranoid[gui]` (for GUI mode)
 
 ## Installation & Usage
 
@@ -84,6 +84,8 @@ pyRanoid/
 │   │   ├── __init__.py
 │   │   ├── cli.py         # CLI interface
 │   │   ├── gui.py         # GTK3 GUI interface
+│   │   ├── pyRanoid.ui    # GTK3 GUI layout
+│   │   ├── icon.png       # App icon
 │   │   └── utils.py       # Core encryption/steganography logic
 │   └── tests/
 │       ├── unit/          # Unit tests
@@ -178,7 +180,7 @@ For development and debugging, you can run the application directly:
 
 ```bash
 # CLI mode
-uv run python main.py
+uv run pyranoid
 
 # GUI mode
 uv run python -m pyRanoid.gui
@@ -186,7 +188,7 @@ uv run python -m pyRanoid.gui
 
 ### Dependencies
 
-- **Runtime dependencies**: Pillow, cryptography, pygobject, numpy, rich
+- **Runtime dependencies**: Pillow, cryptography, numpy, rich; pygobject for the GUI (`gui` extra)
 - **Development dependencies**: pytest, pytest-mock, pytest-cov, ruff
 
 All dependencies are managed in `pyproject.toml` and locked in `uv.lock`.

@@ -18,7 +18,7 @@ test_dir = os.path.dirname(__file__)
 src_dir = "../../"
 sys.path.insert(0, os.path.abspath(os.path.join(test_dir, src_dir)))
 
-from pyRanoid import cli  # noqa: E402
+from pyRanoid import cli
 
 
 class TestBanner:
